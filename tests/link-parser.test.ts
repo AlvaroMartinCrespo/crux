@@ -1,0 +1,198 @@
+import { describe, expect, it } from "vitest";
+import { isDownloadable, parseLink } from "../src/utils/link-parser.js";
+
+const HEX = "0123456789abcdef0123456789abcdef01234567";
+const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+describe("parseLink: URLs convencionales", () => {
+  it.each(["http", "https", "ftp", "sftp"] as const)("clasifica %s", (scheme) => {
+    const link = parseLink(`${scheme}://example.com/archivo.zip`);
+    expect(link).toMatchObject({
+      kind: scheme,
+      engine: "aria2",
+      url: `${scheme}://example.com/archivo.zip`,
+    });
+  });
+
+  it("normaliza la URL y conserva el texto original en raw", () => {
+    const link = parseLink("HTTPS://Example.COM");
+    expect(link).toMatchObject({ kind: "https", url: "https://example.com/" });
+    expect(link.raw).toBe("HTTPS://Example.COM");
+  });
+
+  it("acepta puerto, credenciales y query", () => {
+    const link = parseLink("ftp://user:pass@host.test:2121/a/b.iso?x=1");
+    expect(link.kind).toBe("ftp");
+  });
+
+  it("ignora espacios y comillas alrededor", () => {
+    expect(parseLink('  "https://example.com/a.zip"  ').kind).toBe("https");
+    expect(parseLink("'https://example.com/a.zip'").kind).toBe("https");
+  });
+
+  it("rechaza espacios dentro de la URL", () => {
+    expect(parseLink("https://example.com/mi archivo.zip").kind).toBe("invalid");
+  });
+
+  it("rechaza URLs sin host", () => {
+    expect(parseLink("https://").kind).toBe("invalid");
+    expect(parseLink("http:///ruta").kind).toBe("invalid");
+  });
+});
+
+describe("parseLink: magnet", () => {
+  it("extrae info hash hex en minúsculas, nombre y trackers", () => {
+    const uri = `magnet:?xt=urn:btih:${HEX.toUpperCase()}&dn=Fedora%20Live&tr=udp%3A%2F%2Ft1.test%3A80&tr=udp%3A%2F%2Ft2.test%3A80`;
+    expect(parseLink(uri)).toEqual({
+      kind: "magnet",
+      engine: "aria2",
+      raw: uri,
+      uri,
+      infoHash: HEX,
+      displayName: "Fedora Live",
+      trackers: ["udp://t1.test:80", "udp://t2.test:80"],
+    });
+  });
+
+  it("acepta info hash en base32", () => {
+    const link = parseLink(`magnet:?xt=urn:btih:${BASE32.toLowerCase()}`);
+    expect(link).toMatchObject({ kind: "magnet", infoHash: BASE32, trackers: [] });
+  });
+
+  it("acepta BitTorrent v2 (btmh)", () => {
+    const hash = "a".repeat(64);
+    expect(parseLink(`magnet:?xt=urn:btmh:1220${hash}`)).toMatchObject({
+      kind: "magnet",
+      infoHash: hash,
+    });
+  });
+
+  it("es insensible a mayúsculas en el esquema", () => {
+    expect(parseLink(`MAGNET:?xt=urn:btih:${HEX}`).kind).toBe("magnet");
+  });
+
+  it("busca el hash válido entre varios xt", () => {
+    expect(parseLink(`magnet:?xt=urn:sha1:zzz&xt=urn:btih:${HEX}`)).toMatchObject({
+      infoHash: HEX,
+    });
+  });
+
+  it("no incluye displayName si dn está vacío", () => {
+    expect(parseLink(`magnet:?xt=urn:btih:${HEX}&dn=`)).not.toHaveProperty("displayName");
+  });
+
+  it.each([
+    ["sin parámetros", "magnet:"],
+    ["sin interrogante", "magnet:xt=urn:btih:" + HEX],
+    ["vacío tras ?", "magnet:?"],
+    ["sin xt", "magnet:?dn=algo"],
+    ["hash demasiado corto", "magnet:?xt=urn:btih:abc123"],
+    ["hash con caracteres no hex", `magnet:?xt=urn:btih:${"z".repeat(40)}`],
+  ])("rechaza magnet %s", (_nombre, uri) => {
+    expect(parseLink(uri).kind).toBe("invalid");
+  });
+});
+
+describe("parseLink: torrent", () => {
+  it("detecta un fichero .torrent local", () => {
+    expect(parseLink("archivo.torrent")).toMatchObject({
+      kind: "torrent",
+      engine: "aria2",
+      source: "file",
+      location: "archivo.torrent",
+    });
+  });
+
+  it("acepta rutas relativas, absolutas, con espacios y extensión en mayúsculas", () => {
+    expect(parseLink("./dir/Mi Archivo.TORRENT")).toMatchObject({ source: "file" });
+    expect(parseLink("/home/ana/x.torrent")).toMatchObject({ source: "file" });
+    expect(parseLink("~/Descargas/x.torrent")).toMatchObject({ source: "file" });
+  });
+
+  it("acepta rutas de Windows sin confundir la unidad con un esquema", () => {
+    expect(parseLink("C:\\Users\\ana\\x.torrent")).toMatchObject({
+      kind: "torrent",
+      source: "file",
+      location: "C:\\Users\\ana\\x.torrent",
+    });
+  });
+
+  it("detecta una URL http(s) que apunta a un .torrent", () => {
+    expect(parseLink("https://example.com/dist/x.torrent?token=1")).toMatchObject({
+      kind: "torrent",
+      source: "url",
+      location: "https://example.com/dist/x.torrent?token=1",
+    });
+  });
+
+  it("un .torrent por ftp se trata como URL normal", () => {
+    expect(parseLink("ftp://example.com/x.torrent").kind).toBe("ftp");
+  });
+
+  it("no confunde nombres que solo contienen 'torrent'", () => {
+    expect(parseLink("https://example.com/torrent.zip").kind).toBe("https");
+    expect(parseLink("torrent.zip").kind).toBe("invalid");
+  });
+});
+
+describe("parseLink: MEGA", () => {
+  it.each([
+    "https://mega.nz/file/AbCdEf12#KeyKeyKey",
+    "https://mega.nz/folder/AbCdEf12#KeyKeyKey",
+    "https://mega.nz/#!AbCdEf12!KeyKeyKey",
+    "https://www.mega.nz/file/x#y",
+    "https://mega.co.nz/#!x!y",
+    "http://MEGA.NZ/file/x#y",
+  ])("clasifica %s", (url) => {
+    expect(parseLink(url)).toMatchObject({ kind: "mega", engine: "mega" });
+  });
+
+  it("acepta el esquema mega://", () => {
+    expect(parseLink("mega://enc?abc")).toMatchObject({ kind: "mega", engine: "mega" });
+  });
+
+  it("rechaza mega:// vacío", () => {
+    expect(parseLink("mega://").kind).toBe("invalid");
+  });
+
+  it("no confunde dominios parecidos", () => {
+    expect(parseLink("https://notmega.nz/file/x").kind).toBe("https");
+    expect(parseLink("https://mega.nz.evil.test/file/x").kind).toBe("https");
+  });
+
+  it("MEGA solo por http(s)", () => {
+    expect(parseLink("ftp://mega.nz/file/x").kind).toBe("invalid");
+  });
+});
+
+describe("parseLink: otros casos", () => {
+  it("protocolos no soportados", () => {
+    expect(parseLink("gopher://example.com/x")).toMatchObject({
+      kind: "unsupported",
+      scheme: "gopher",
+    });
+    expect(parseLink("file:///etc/passwd").kind).toBe("unsupported");
+  });
+
+  it.each(["", "   ", '""'])("entrada vacía %j", (input) => {
+    expect(parseLink(input).kind).toBe("invalid");
+  });
+
+  it.each(["archivo.zip", "example.com/archivo.zip", "hola mundo"])(
+    "texto sin esquema ni .torrent: %s",
+    (input) => {
+      expect(parseLink(input).kind).toBe("invalid");
+    },
+  );
+});
+
+describe("isDownloadable", () => {
+  it("distingue lo descargable de lo inválido o no soportado", () => {
+    expect(isDownloadable(parseLink("https://example.com/a.zip"))).toBe(true);
+    expect(isDownloadable(parseLink(`magnet:?xt=urn:btih:${HEX}`))).toBe(true);
+    expect(isDownloadable(parseLink("a.torrent"))).toBe(true);
+    expect(isDownloadable(parseLink("https://mega.nz/file/x#y"))).toBe(true);
+    expect(isDownloadable(parseLink("gopher://x"))).toBe(false);
+    expect(isDownloadable(parseLink(""))).toBe(false);
+  });
+});

@@ -3,7 +3,7 @@
 Derivada de `SPEC.md`. Se marca con `[x]` lo que está hecho y con `~~tachado~~` si se descarta.
 Cada tarea es lo bastante pequeña para hacerse en una sola sesión.
 
-**Progreso:** Fase 0 completada · siguiente: Fase 1
+**Progreso:** Fase 0 completada · Fase 1: hechas 1.1–1.21 y 1.42 (descarga en primer plano; `child_process` en vez de `execa`, `node:sqlite`) · siguiente: 1.22 (daemon)
 
 ---
 
@@ -24,35 +24,35 @@ Cada tarea es lo bastante pequeña para hacerse en una sola sesión.
 ## Fase 1 — MVP
 
 ### 1A. Base técnica
-- [ ] 1.1 Inicializar repositorio git y primer commit
-- [ ] 1.2 Añadir ESLint + Prettier
-- [ ] 1.3 Añadir Vitest y un primer test de humo
-- [ ] 1.4 Módulo `config/`: esquema Zod y valores por defecto
-- [ ] 1.5 Detectar carpeta de Descargas según el sistema operativo
-- [ ] 1.6 Leer/escribir fichero de configuración del usuario
+- [x] 1.1 Inicializar repositorio git y primer commit
+- [x] 1.2 Añadir ESLint + Prettier
+- [x] 1.3 Añadir Vitest y un primer test de humo
+- [x] 1.4 Módulo `config/`: esquema Zod y valores por defecto
+- [x] 1.5 Detectar carpeta de Descargas según el sistema operativo
+- [x] 1.6 Leer/escribir fichero de configuración del usuario
 
 ### 1B. Detección de enlaces
-- [ ] 1.7 `utils/link-parser.ts`: clasificar entrada (http, https, ftp, sftp, magnet, .torrent, mega)
-- [ ] 1.8 Tests del parser de enlaces
-- [ ] 1.9 Extraer nombre de archivo desde URL / cabeceras
+- [x] 1.7 `utils/link-parser.ts`: clasificar entrada (http, https, ftp, sftp, magnet, .torrent, mega)
+- [x] 1.8 Tests del parser de enlaces
+- [x] 1.9 Extraer nombre de archivo desde URL / cabeceras
 
 ### 1C. Motor aria2
-- [ ] 1.10 Detectar si `aria2c` está instalado y mostrar instrucciones si falta
-- [ ] 1.11 Lanzar `aria2c --enable-rpc` como proceso hijo (con `execa`)
-- [ ] 1.12 Cliente RPC de aria2 (JSON-RPC sobre HTTP/WebSocket)
-- [ ] 1.13 Operaciones: `addUri`, `pause`, `unpause`, `remove`, `tellStatus`, `tellActive`
-- [ ] 1.14 Capa `engines/` con interfaz común (`DownloadEngine`) para futuros adaptadores
+- [x] 1.10 Detectar si `aria2c` está instalado y mostrar instrucciones si falta
+- [x] 1.11 Lanzar `aria2c --enable-rpc` como proceso hijo (con `execa`)
+- [x] 1.12 Cliente RPC de aria2 (JSON-RPC sobre HTTP/WebSocket)
+- [x] 1.13 Operaciones: `addUri`, `pause`, `unpause`, `remove`, `tellStatus`, `tellActive`
+- [x] 1.14 Capa `engines/` con interfaz común (`DownloadEngine`) para futuros adaptadores
 
 ### 1D. Núcleo
-- [ ] 1.15 `core/download-manager.ts`: añadir, pausar, reanudar, cancelar
-- [ ] 1.16 `core/event-manager.ts`: eventos de progreso y cambio de estado
-- [ ] 1.17 Modelo de estados de descarga (active, paused, completed, failed, queued)
+- [x] 1.15 `core/download-manager.ts`: añadir, pausar, reanudar, cancelar
+- [x] 1.16 `core/event-manager.ts`: eventos de progreso y cambio de estado
+- [x] 1.17 Modelo de estados de descarga (active, paused, completed, failed, queued)
 
 ### 1E. Persistencia
-- [ ] 1.18 SQLite: `storage/database.ts` y migraciones
-- [ ] 1.19 Repositorio de descargas (CRUD)
-- [ ] 1.20 Guardar historial de operaciones
-- [ ] 1.21 Recuperar estado al arrancar
+- [x] 1.18 SQLite: `storage/database.ts` y migraciones
+- [x] 1.19 Repositorio de descargas (CRUD)
+- [x] 1.20 Guardar historial de operaciones
+- [x] 1.21 Recuperar estado al arrancar
 
 ### 1F. Daemon
 - [ ] 1.22 Proceso daemon independiente con socket local (IPC)
@@ -79,7 +79,7 @@ Cada tarea es lo bastante pequeña para hacerse en una sola sesión.
 ### 1H. Integración final del MVP
 - [ ] 1.40 `crux URL` añade la descarga y abre la TUI
 - [ ] 1.41 `crux` a secas abre el panel principal
-- [ ] 1.42 Opción `-o` para carpeta de destino
+- [x] 1.42 Opción `-o` para carpeta de destino
 - [ ] 1.43 Prueba manual completa: descargar, pausar, reanudar, cancelar, cerrar y reabrir
 
 ---

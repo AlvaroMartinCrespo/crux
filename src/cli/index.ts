@@ -1,5 +1,6 @@
-#!/usr/bin/env node
+#!/usr/bin/env -S node --disable-warning=ExperimentalWarning
 import { Command } from "commander";
+import { download } from "./download.js";
 
 const VERSION = "0.0.1";
 
@@ -11,13 +12,17 @@ program
   .version(VERSION, "-v, --version")
   .argument("[target]", "URL, magnet link or .torrent file to download")
   .option("-o, --output <dir>", "destination folder for this download")
-  .action((target: string | undefined, options: { output?: string }) => {
+  .action(async (target: string | undefined, options: { output?: string }) => {
     if (!target) {
-      console.log("CRUX: la interfaz TUI todavía no está implementada (Fase 1).");
+      program.help();
       return;
     }
-    console.log(`CRUX: descarga recibida (aún no implementada): ${target}`);
-    if (options.output) console.log(`      destino: ${options.output}`);
+    try {
+      await download(target, options.output);
+    } catch (error) {
+      console.error(`CRUX: ${error instanceof Error ? error.message : String(error)}`);
+      process.exitCode = 1;
+    }
   });
 
 const daemon = program.command("daemon").description("manage the CRUX background daemon");
@@ -31,4 +36,4 @@ for (const action of ["start", "stop", "status"] as const) {
     });
 }
 
-program.parse();
+await program.parseAsync();

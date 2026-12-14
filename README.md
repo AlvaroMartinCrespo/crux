@@ -55,21 +55,21 @@ crux
 
 ### Atajos previstos en la TUI
 
-| Tecla | Acción |
-|---|---|
-| `↑` / `↓` | Seleccionar descarga |
-| `Enter` | Ver detalles / acciones |
-| `Espacio` | Pausar o reanudar |
-| `D` | Opciones de eliminación |
-| `A` | Menú de acciones |
-| `N` | Nueva descarga |
-| `S` | Configuración |
-| `?` | Ayuda |
-| `Q` | Salir (las descargas siguen en segundo plano) |
+| Tecla     | Acción                                        |
+| --------- | --------------------------------------------- |
+| `↑` / `↓` | Seleccionar descarga                          |
+| `Enter`   | Ver detalles / acciones                       |
+| `Espacio` | Pausar o reanudar                             |
+| `D`       | Opciones de eliminación                       |
+| `A`       | Menú de acciones                              |
+| `N`       | Nueva descarga                                |
+| `S`       | Configuración                                 |
+| `?`       | Ayuda                                         |
+| `Q`       | Salir (las descargas siguen en segundo plano) |
 
 ## Instalación (desarrollo)
 
-Requisitos: [Node.js](https://nodejs.org) 20 o superior.
+Requisitos: [Node.js](https://nodejs.org) 22.13 o superior.
 
 ```bash
 git clone https://github.com/<tu-usuario>/crux.git
@@ -95,6 +95,20 @@ crux --help
 
 > En fases posteriores será necesario tener [aria2](https://aria2.github.io/) instalado (`brew install aria2` en macOS).
 
+## Desarrollo
+
+| Comando             | Qué hace                                                |
+| ------------------- | ------------------------------------------------------- |
+| `npm run dev`       | Ejecuta el CLI sin compilar (`tsx`)                     |
+| `npm run build`     | Compila a `dist/`                                       |
+| `npm run typecheck` | Comprueba tipos (incluye `tests/`)                      |
+| `npm run lint`      | Analiza el código con ESLint (`lint:fix` para arreglar) |
+| `npm run format`    | Formatea con Prettier (`format:check` solo comprueba)   |
+| `npm test`          | Ejecuta los tests con Vitest (`test:watch` en vivo)     |
+| `npm run check`     | Typecheck + lint + formato + tests, todo de una vez     |
+
+> **TypeScript 6.0:** el proyecto usa TypeScript `~6.0` y no 7.x porque `typescript-eslint` todavía no es compatible con el compilador nativo de TypeScript 7 (no expone la API de JavaScript que necesita). Se podrá subir cuando lo soporte.
+
 ## Uso
 
 ```text
@@ -114,15 +128,15 @@ Commands:
 
 ## Stack
 
-| Tecnología | Responsabilidad |
-|---|---|
-| Node.js + TypeScript | Runtime y lenguaje |
-| Ink / React | Interfaz de terminal |
-| aria2 | Motor de descargas |
-| SQLite | Historial y persistencia |
-| Commander.js | Parseo de comandos |
-| Zod | Validación de configuración |
-| execa | Ejecución segura de herramientas externas |
+| Tecnología           | Responsabilidad                           |
+| -------------------- | ----------------------------------------- |
+| Node.js + TypeScript | Runtime y lenguaje                        |
+| Ink / React          | Interfaz de terminal                      |
+| aria2                | Motor de descargas                        |
+| SQLite               | Historial y persistencia                  |
+| Commander.js         | Parseo de comandos                        |
+| Zod                  | Validación de configuración               |
+| execa                | Ejecución segura de herramientas externas |
 
 ## Estructura del proyecto
 
