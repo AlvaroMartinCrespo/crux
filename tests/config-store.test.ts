@@ -1,4 +1,11 @@
-import { mkdtemp, readFile, readdir, rm, writeFile, mkdir } from "node:fs/promises";
+import {
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+  mkdir,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -51,7 +58,7 @@ describe("loadConfig", () => {
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, "{ no es json");
     await expect(loadConfig(file)).rejects.toThrow(ConfigError);
-    await expect(loadConfig(file)).rejects.toThrow(/no es JSON válido/);
+    await expect(loadConfig(file)).rejects.toThrow(/not valid JSON/);
   });
 
   it("lanza ConfigError indicando el campo inválido", async () => {
@@ -75,14 +82,19 @@ describe("saveConfig", () => {
   });
 
   it("recupera lo guardado (ida y vuelta)", async () => {
-    const config = { ...createDefaultConfig(), onClose: "stopDownloads" as const };
+    const config = {
+      ...createDefaultConfig(),
+      onClose: "stopDownloads" as const,
+    };
     await saveConfig(config, file);
     expect(await loadConfig(file)).toEqual(config);
   });
 
   it("rechaza configuración inválida sin tocar el fichero", async () => {
     await saveConfig({ autoExtract: true }, file);
-    await expect(saveConfig({ maxConcurrentDownloads: 0 }, file)).rejects.toThrow(ConfigError);
+    await expect(
+      saveConfig({ maxConcurrentDownloads: 0 }, file),
+    ).rejects.toThrow(ConfigError);
     expect((await loadConfig(file)).autoExtract).toBe(true);
   });
 

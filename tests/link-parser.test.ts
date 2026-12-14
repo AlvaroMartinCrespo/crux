@@ -5,14 +5,17 @@ const HEX = "0123456789abcdef0123456789abcdef01234567";
 const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
 describe("parseLink: URLs convencionales", () => {
-  it.each(["http", "https", "ftp", "sftp"] as const)("clasifica %s", (scheme) => {
-    const link = parseLink(`${scheme}://example.com/archivo.zip`);
-    expect(link).toMatchObject({
-      kind: scheme,
-      engine: "aria2",
-      url: `${scheme}://example.com/archivo.zip`,
-    });
-  });
+  it.each(["http", "https", "ftp", "sftp"] as const)(
+    "clasifica %s",
+    (scheme) => {
+      const link = parseLink(`${scheme}://example.com/archivo.zip`);
+      expect(link).toMatchObject({
+        kind: scheme,
+        engine: "aria2",
+        url: `${scheme}://example.com/archivo.zip`,
+      });
+    },
+  );
 
   it("normaliza la URL y conserva el texto original en raw", () => {
     const link = parseLink("HTTPS://Example.COM");
@@ -31,7 +34,9 @@ describe("parseLink: URLs convencionales", () => {
   });
 
   it("rechaza espacios dentro de la URL", () => {
-    expect(parseLink("https://example.com/mi archivo.zip").kind).toBe("invalid");
+    expect(parseLink("https://example.com/mi archivo.zip").kind).toBe(
+      "invalid",
+    );
   });
 
   it("rechaza URLs sin host", () => {
@@ -56,7 +61,11 @@ describe("parseLink: magnet", () => {
 
   it("acepta info hash en base32", () => {
     const link = parseLink(`magnet:?xt=urn:btih:${BASE32.toLowerCase()}`);
-    expect(link).toMatchObject({ kind: "magnet", infoHash: BASE32, trackers: [] });
+    expect(link).toMatchObject({
+      kind: "magnet",
+      infoHash: BASE32,
+      trackers: [],
+    });
   });
 
   it("acepta BitTorrent v2 (btmh)", () => {
@@ -72,13 +81,17 @@ describe("parseLink: magnet", () => {
   });
 
   it("busca el hash válido entre varios xt", () => {
-    expect(parseLink(`magnet:?xt=urn:sha1:zzz&xt=urn:btih:${HEX}`)).toMatchObject({
+    expect(
+      parseLink(`magnet:?xt=urn:sha1:zzz&xt=urn:btih:${HEX}`),
+    ).toMatchObject({
       infoHash: HEX,
     });
   });
 
   it("no incluye displayName si dn está vacío", () => {
-    expect(parseLink(`magnet:?xt=urn:btih:${HEX}&dn=`)).not.toHaveProperty("displayName");
+    expect(parseLink(`magnet:?xt=urn:btih:${HEX}&dn=`)).not.toHaveProperty(
+      "displayName",
+    );
   });
 
   it.each([
@@ -104,9 +117,13 @@ describe("parseLink: torrent", () => {
   });
 
   it("acepta rutas relativas, absolutas, con espacios y extensión en mayúsculas", () => {
-    expect(parseLink("./dir/Mi Archivo.TORRENT")).toMatchObject({ source: "file" });
+    expect(parseLink("./dir/Mi Archivo.TORRENT")).toMatchObject({
+      source: "file",
+    });
     expect(parseLink("/home/ana/x.torrent")).toMatchObject({ source: "file" });
-    expect(parseLink("~/Descargas/x.torrent")).toMatchObject({ source: "file" });
+    expect(parseLink("~/Descargas/x.torrent")).toMatchObject({
+      source: "file",
+    });
   });
 
   it("acepta rutas de Windows sin confundir la unidad con un esquema", () => {
@@ -118,7 +135,9 @@ describe("parseLink: torrent", () => {
   });
 
   it("detecta una URL http(s) que apunta a un .torrent", () => {
-    expect(parseLink("https://example.com/dist/x.torrent?token=1")).toMatchObject({
+    expect(
+      parseLink("https://example.com/dist/x.torrent?token=1"),
+    ).toMatchObject({
       kind: "torrent",
       source: "url",
       location: "https://example.com/dist/x.torrent?token=1",
@@ -148,7 +167,10 @@ describe("parseLink: MEGA", () => {
   });
 
   it("acepta el esquema mega://", () => {
-    expect(parseLink("mega://enc?abc")).toMatchObject({ kind: "mega", engine: "mega" });
+    expect(parseLink("mega://enc?abc")).toMatchObject({
+      kind: "mega",
+      engine: "mega",
+    });
   });
 
   it("rechaza mega:// vacío", () => {
@@ -162,6 +184,47 @@ describe("parseLink: MEGA", () => {
 
   it("MEGA solo por http(s)", () => {
     expect(parseLink("ftp://mega.nz/file/x").kind).toBe("invalid");
+  });
+});
+
+describe("parseLink: video pages", () => {
+  it("supports explicit media routing and public cloud file links", () => {
+    expect(parseLink("video:https://example.com/watch/1")).toMatchObject({
+      kind: "media",
+      engine: "media",
+      url: "https://example.com/watch/1",
+    });
+    expect(parseLink("video:video:https://example.com/watch/1").kind).toBe(
+      "invalid",
+    );
+    expect(parseLink("https://drive.google.com/file/d/example/view").kind).toBe(
+      "media",
+    );
+    expect(
+      parseLink("https://www.dropbox.com/s/abc/file.zip?dl=0"),
+    ).toMatchObject({
+      engine: "aria2",
+      url: "https://www.dropbox.com/s/abc/file.zip?dl=1",
+    });
+  });
+  it.each([
+    "https://www.youtube.com/watch?v=example",
+    "https://youtu.be/example",
+    "https://m.youtube.com/shorts/example",
+    "https://vimeo.com/123456",
+  ])("routes %s to the media adapter", (url) => {
+    expect(parseLink(url)).toMatchObject({
+      kind: "media",
+      engine: "media",
+      url,
+    });
+  });
+
+  it("does not route lookalike domains to the media adapter", () => {
+    expect(parseLink("https://youtube.com.evil.test/watch?v=x").kind).toBe(
+      "https",
+    );
+    expect(parseLink("https://notyoutube.com/video").kind).toBe("https");
   });
 });
 

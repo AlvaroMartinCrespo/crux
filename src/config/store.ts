@@ -28,20 +28,27 @@ export class ConfigError extends Error {
 
 function describeZodError(error: ZodError): string {
   return error.issues
-    .map((issue) => `${issue.path.join(".") || "(raíz)"}: ${issue.message}`)
+    .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
     .join("; ");
 }
 
 /** Lee la configuración del usuario. Devuelve los valores por defecto si no hay fichero. */
-export async function loadConfig(filePath: string = getConfigFilePath()): Promise<CruxConfig> {
+export async function loadConfig(
+  filePath: string = getConfigFilePath(),
+): Promise<CruxConfig> {
   let text: string;
   try {
     text = await readFile(filePath, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return createDefaultConfig();
-    throw new ConfigError(`No se puede leer la configuración en ${filePath}`, filePath, {
-      cause: error,
-    });
+    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      return createDefaultConfig();
+    throw new ConfigError(
+      `Cannot read configuration at ${filePath}`,
+      filePath,
+      {
+        cause: error,
+      },
+    );
   }
 
   // Un fichero vacío o solo con espacios equivale a "sin configuración".
@@ -51,15 +58,19 @@ export async function loadConfig(filePath: string = getConfigFilePath()): Promis
   try {
     data = JSON.parse(text.replace(/^\uFEFF/, ""));
   } catch (error) {
-    throw new ConfigError(`La configuración en ${filePath} no es JSON válido`, filePath, {
-      cause: error,
-    });
+    throw new ConfigError(
+      `Configuration at ${filePath} is not valid JSON`,
+      filePath,
+      {
+        cause: error,
+      },
+    );
   }
 
   const result = configSchema.safeParse(data);
   if (!result.success) {
     throw new ConfigError(
-      `La configuración en ${filePath} es inválida: ${describeZodError(result.error)}`,
+      `Invalid configuration at ${filePath}: ${describeZodError(result.error)}`,
       filePath,
       { cause: result.error },
     );
@@ -78,7 +89,7 @@ export async function saveConfig(
   const parsed = configSchema.safeParse(config);
   if (!parsed.success) {
     throw new ConfigError(
-      `No se guarda la configuración: ${describeZodError(parsed.error)}`,
+      `Configuration was not saved: ${describeZodError(parsed.error)}`,
       filePath,
       { cause: parsed.error },
     );
@@ -87,13 +98,21 @@ export async function saveConfig(
   const tmpPath = `${filePath}.${process.pid}.tmp`;
   try {
     await mkdir(path.dirname(filePath), { recursive: true });
-    await writeFile(tmpPath, `${JSON.stringify(parsed.data, null, 2)}\n`, "utf8");
+    await writeFile(
+      tmpPath,
+      `${JSON.stringify(parsed.data, null, 2)}\n`,
+      "utf8",
+    );
     await rename(tmpPath, filePath);
   } catch (error) {
     await rm(tmpPath, { force: true }).catch(() => undefined);
-    throw new ConfigError(`No se puede guardar la configuración en ${filePath}`, filePath, {
-      cause: error,
-    });
+    throw new ConfigError(
+      `Cannot save configuration at ${filePath}`,
+      filePath,
+      {
+        cause: error,
+      },
+    );
   }
   return parsed.data;
 }

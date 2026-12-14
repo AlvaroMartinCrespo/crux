@@ -1,5 +1,8 @@
 /** Nombre de archivo seguro a partir de las cabeceras o de la URL (tarea 1.9). */
-export function fileNameFrom(url: string, contentDisposition?: string): string | undefined {
+export function fileNameFrom(
+  url: string,
+  contentDisposition?: string,
+): string | undefined {
   const header = contentDisposition ?? "";
   const extended = /filename\*\s*=\s*utf-8''([^;]+)/i.exec(header)?.[1];
   const plain = /filename\s*=\s*(?:"([^"]*)"|([^;]+))/i.exec(header);
@@ -10,7 +13,9 @@ export function fileNameFrom(url: string, contentDisposition?: string): string |
     fromUrl = undefined;
   }
   return (
-    sanitize(decode(extended)) ?? sanitize(plain?.[1] ?? plain?.[2]) ?? sanitize(decode(fromUrl))
+    sanitize(decode(extended)) ??
+    sanitize(plain?.[1] ?? plain?.[2]) ??
+    sanitize(decode(fromUrl))
   );
 }
 

@@ -21,6 +21,11 @@ const MIGRATIONS = [
      action TEXT NOT NULL,
      at TEXT NOT NULL DEFAULT (datetime('now'))
    );`,
+  `ALTER TABLE downloads ADD COLUMN bytes_per_second INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE downloads ADD COLUMN files TEXT NOT NULL DEFAULT '[]';
+   ALTER TABLE downloads ADD COLUMN connections INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE downloads ADD COLUMN seeders INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE downloads ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 export function openDatabase(path: string): DatabaseSync {

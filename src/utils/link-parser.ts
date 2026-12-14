@@ -7,7 +7,7 @@
  */
 
 /** Motor que debe encargarse de la descarga. */
-export type EngineId = "aria2" | "mega";
+export type EngineId = "aria2" | "mega" | "media";
 
 export interface HttpLink {
   kind: "http" | "https" | "ftp" | "sftp";
@@ -48,6 +48,18 @@ export interface MegaLink {
   url: string;
 }
 
+/** Video page handled by yt-dlp rather than downloaded as HTML. */
+export interface MediaLink {
+  /** Link category. */
+  kind: "media";
+  /** Adapter responsible for resolving the video. */
+  engine: "media";
+  /** Original user input. */
+  raw: string;
+  /** Normalized video page URL. */
+  url: string;
+}
+
 export interface UnsupportedLink {
   kind: "unsupported";
   raw: string;
@@ -63,16 +75,34 @@ export interface InvalidLink {
 }
 
 export type ParsedLink =
-  HttpLink | MagnetLink | TorrentLink | MegaLink | UnsupportedLink | InvalidLink;
+  | HttpLink
+  | MagnetLink
+  | TorrentLink
+  | MegaLink
+  | MediaLink
+  | UnsupportedLink
+  | InvalidLink;
 
 /** Resultado válido: algo que CRUX sabe descargar. */
-export type DownloadableLink = HttpLink | MagnetLink | TorrentLink | MegaLink;
+export type DownloadableLink =
+  HttpLink | MagnetLink | TorrentLink | MegaLink | MediaLink;
 
 export function isDownloadable(link: ParsedLink): link is DownloadableLink {
   return link.kind !== "invalid" && link.kind !== "unsupported";
 }
 
 const MEGA_HOSTS = new Set(["mega.nz", "mega.co.nz", "mega.io"]);
+const MEDIA_HOSTS = [
+  "youtube.com",
+  "youtu.be",
+  "youtube-nocookie.com",
+  "vimeo.com",
+  "twitch.tv",
+  "dailymotion.com",
+  "dai.ly",
+  "soundcloud.com",
+  "drive.google.com",
+];
 const WEB_SCHEMES = new Set(["http", "https", "ftp", "sftp"]);
 
 /** Esquema de al menos 2 letras, para no confundir `C:\ruta` con un esquema. */
@@ -88,7 +118,8 @@ function clean(input: string): string {
   if (text.length >= 2) {
     const first = text[0];
     const last = text[text.length - 1];
-    if ((first === '"' || first === "'") && first === last) text = text.slice(1, -1).trim();
+    if ((first === '"' || first === "'") && first === last)
+      text = text.slice(1, -1).trim();
   }
   return text;
 }
@@ -104,7 +135,8 @@ function hasTorrentExtension(pathname: string): boolean {
 
 function parseMagnet(raw: string, text: string): ParsedLink {
   const query = text.slice(text.indexOf("?") + 1);
-  if (!text.includes("?") || query === "") return invalid(raw, "El enlace magnet está vacío");
+  if (!text.includes("?") || query === "")
+    return invalid(raw, "The magnet link is empty.");
 
   const params = new URLSearchParams(query);
   const topics = params.getAll("xt");
@@ -128,8 +160,8 @@ function parseMagnet(raw: string, text: string): ParsedLink {
     return invalid(
       raw,
       topics.length === 0
-        ? "El enlace magnet no contiene el parámetro xt (info hash)"
-        : "El info hash del enlace magnet no es válido",
+        ? "The magnet link is missing its xt parameter (info hash)."
+        : "The magnet link contains an invalid info hash.",
     );
   }
 
@@ -146,36 +178,70 @@ function parseMagnet(raw: string, text: string): ParsedLink {
 }
 
 function parseWebUrl(raw: string, text: string, scheme: string): ParsedLink {
-  if (/\s/.test(text) || [...text].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) {
-    return invalid(raw, "La URL contiene espacios o caracteres de control");
+  if (
+    /\s/.test(text) ||
+    [...text].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)
+  ) {
+    return invalid(raw, "The URL contains spaces or control characters.");
   }
 
   // `new URL` es permisivo: "http:///ruta" lo lee como host "ruta". Exigimos
   // que haya un host explícito justo después de "//".
   if (!/^[a-z][a-z0-9+.-]*:\/\/[^/?#\\]/i.test(text)) {
-    return invalid(raw, "La URL no tiene nombre de host");
+    return invalid(raw, "The URL is missing a hostname.");
   }
 
   let url: URL;
   try {
     url = new URL(text);
   } catch {
-    return invalid(raw, "La URL no es válida");
+    return invalid(raw, "The URL is invalid.");
   }
-  if (url.hostname === "") return invalid(raw, "La URL no tiene nombre de host");
+  if (url.hostname === "")
+    return invalid(raw, "The URL is missing a hostname.");
 
   if (isMegaHost(url.hostname)) {
     if (scheme !== "http" && scheme !== "https") {
-      return invalid(raw, "Los enlaces de MEGA deben usar http o https");
+      return invalid(raw, "MEGA links must use http or https.");
     }
     return { kind: "mega", engine: "mega", raw, url: url.href };
   }
 
-  if ((scheme === "http" || scheme === "https") && hasTorrentExtension(url.pathname)) {
-    return { kind: "torrent", engine: "aria2", raw, source: "url", location: url.href };
+  if (
+    (scheme === "http" || scheme === "https") &&
+    ["dropbox.com", "www.dropbox.com"].includes(url.hostname) &&
+    /^\/(s|scl\/fi)\//.test(url.pathname)
+  )
+    url.searchParams.set("dl", "1");
+
+  if (
+    (scheme === "http" || scheme === "https") &&
+    hasTorrentExtension(url.pathname)
+  ) {
+    return {
+      kind: "torrent",
+      engine: "aria2",
+      raw,
+      source: "url",
+      location: url.href,
+    };
   }
 
-  return { kind: scheme as HttpLink["kind"], engine: "aria2", raw, url: url.href };
+  if (
+    (scheme === "http" || scheme === "https") &&
+    MEDIA_HOSTS.some(
+      (host) => url.hostname === host || url.hostname.endsWith(`.${host}`),
+    )
+  ) {
+    return { kind: "media", engine: "media", raw, url: url.href };
+  }
+
+  return {
+    kind: scheme as HttpLink["kind"],
+    engine: "aria2",
+    raw,
+    url: url.href,
+  };
 }
 
 /**
@@ -193,16 +259,32 @@ function parseWebUrl(raw: string, text: string, scheme: string): ParsedLink {
 export function parseLink(input: string): ParsedLink {
   const raw = input;
   const text = clean(input);
-  if (text === "") return invalid(raw, "La entrada está vacía");
+  if (text === "") return invalid(raw, "Enter a download link.");
 
   const schemeMatch = SCHEME_RE.exec(text);
   if (schemeMatch?.[1]) {
     const scheme = schemeMatch[1].toLowerCase();
 
+    if (scheme === "video") {
+      const videoUrl = text.slice("video:".length);
+      const nestedScheme = /^(https?):\/\//i.exec(videoUrl)?.[1]?.toLowerCase();
+      if (!nestedScheme)
+        return invalid(raw, "Video downloads require an http or https URL.");
+      const nested = parseWebUrl(raw, videoUrl, nestedScheme);
+      if (
+        nested.kind !== "http" &&
+        nested.kind !== "https" &&
+        nested.kind !== "media"
+      )
+        return invalid(raw, "Video downloads require an http or https URL.");
+      return { kind: "media", engine: "media", raw, url: nested.url };
+    }
+
     if (scheme === "magnet") return parseMagnet(raw, text);
 
     if (scheme === "mega") {
-      if (!/^mega:\/\/\S+$/i.test(text)) return invalid(raw, "El enlace mega:// no es válido");
+      if (!/^mega:\/\/\S+$/i.test(text))
+        return invalid(raw, "The mega:// link is invalid.");
       return { kind: "mega", engine: "mega", raw, url: text };
     }
 
@@ -212,13 +294,19 @@ export function parseLink(input: string): ParsedLink {
       kind: "unsupported",
       raw,
       scheme,
-      reason: `El protocolo "${scheme}" no está soportado`,
+      reason: `The "${scheme}" protocol is not supported.`,
     };
   }
 
   if (hasTorrentExtension(text)) {
-    return { kind: "torrent", engine: "aria2", raw, source: "file", location: text };
+    return {
+      kind: "torrent",
+      engine: "aria2",
+      raw,
+      source: "file",
+      location: text,
+    };
   }
 
-  return invalid(raw, "No es una URL, un enlace magnet ni un fichero .torrent");
+  return invalid(raw, "Expected a URL, a magnet link or a .torrent file.");
 }

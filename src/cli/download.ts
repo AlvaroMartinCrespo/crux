@@ -1,87 +1,93 @@
-import { mkdir } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { emitKeypressEvents, type Key } from "node:readline";
-import { getConfigDir, loadConfig, resolveDownloadDir } from "../config/index.js";
-import { DownloadManager } from "../core/download-manager.js";
-import { startAria2 } from "../engines/aria2/index.js";
-import { openDatabase } from "../storage/database.js";
-import { DownloadRepository } from "../storage/repositories/downloads.js";
+import { setTimeout as delay } from "node:timers/promises";
+import { createElement } from "react";
+import { render } from "ink";
+import { ensureDaemon, request, stopDaemon } from "../daemon/client.js";
+import type { CruxConfig } from "../config/schema.js";
+import type { DownloadRecord } from "../storage/repositories/downloads.js";
+import { App } from "../tui/App.js";
+import { percent, plainList } from "../tui/format.js";
 import { isDownloadable, parseLink } from "../utils/link-parser.js";
 
-const mb = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+/** Rendering and lifecycle flags shared by the root command. */
+export interface DownloadOptions {
+  /** Disable animation and raw keyboard input. */
+  plain?: boolean;
+  /** Emit one machine-readable snapshot. */
+  json?: boolean;
+  /** Add a download without waiting or opening the panel. */
+  background?: boolean;
+  /** Force yt-dlp for a site not recognized automatically. */
+  video?: boolean;
+}
 
-/** Descarga en primer plano, con progreso, pausa y salida limpia. */
-export async function download(target: string, output?: string): Promise<void> {
-  const link = parseLink(target);
-  if (!isDownloadable(link)) throw new Error(link.reason);
-
-  const config = await loadConfig();
-  const dir = resolve(output ?? (await resolveDownloadDir(config)));
-  await mkdir(dir, { recursive: true });
-
-  const db = openDatabase(join(getConfigDir(), "crux.db"));
-  const engine = await startAria2(config.maxConnectionsPerDownload);
-  const manager = new DownloadManager(engine, new DownloadRepository(db), config.keepHistory);
-  let quit = false;
-  let toggle = false;
-  const onKey = (_: string, key: Key) => {
-    if (key.name === "q" || (key.ctrl && key.name === "c")) quit = true;
-    if (key.name === "space") toggle = true;
-  };
-  const onSignal = () => (quit = true);
-  process.on("SIGINT", onSignal);
-  process.on("SIGTERM", onSignal);
-  if (process.stdin.isTTY) {
-    emitKeypressEvents(process.stdin);
-    process.stdin.setRawMode(true);
-    process.stdin.on("keypress", onKey);
-    console.log("Espacio: pausar/reanudar · q: salir (el parcial se conserva)");
+/** Add a download to the shared daemon, then open the panel or follow plain progress. */
+export async function download(
+  target?: string,
+  output?: string,
+  options: DownloadOptions = {},
+): Promise<void> {
+  if (target && options.video) target = `video:${target}`;
+  if (target) {
+    const link = parseLink(target);
+    if (!isDownloadable(link)) throw new Error(link.reason);
   }
-
-  let state = "active";
-  let failure: string | undefined;
-  manager.events.on("progress", (_, s) => {
-    state = s.state;
-    failure = s.error;
-    const percent = s.totalBytes ? Math.floor((s.completedBytes / s.totalBytes) * 100) : 0;
-    process.stdout.write(
-      `\r\x1b[K${s.state} ${percent}% · ${mb(s.completedBytes)} / ${mb(s.totalBytes)} · ${mb(s.bytesPerSecond)}/s`,
+  await ensureDaemon();
+  const id = target
+    ? await request<number>("add", { target, ...(output ? { output } : {}) })
+    : undefined;
+  if (options.json) {
+    console.log(JSON.stringify(await request("list"), null, 2));
+    return;
+  }
+  if (options.background) {
+    console.log(
+      id
+        ? `Download ${id} added. Open crux to view progress.`
+        : "CRUX daemon is running.",
     );
-  });
-
+    return;
+  }
+  if (
+    !options.plain &&
+    process.stdin.isTTY &&
+    process.stdout.isTTY &&
+    process.env.TERM !== "dumb"
+  ) {
+    const app = render(createElement(App), { exitOnCtrlC: false });
+    await app.waitUntilExit();
+    return;
+  }
+  if (!id) {
+    console.log(plainList(await request<DownloadRecord[]>("list")));
+    return;
+  }
+  let quit = false;
+  const onSignal = (): void => {
+    quit = true;
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+  let previous = "";
   try {
-    manager.restore();
-    const id = await manager.add(target, dir);
     while (!quit) {
-      await manager.poll();
-      if (state === "completed") {
-        console.log(`\nGuardado en ${dir}`);
-        return;
+      const record = (await request<DownloadRecord[]>("list")).find(
+        (item) => item.id === id,
+      );
+      if (!record) return;
+      const key = `${record.state}:${Math.floor(percent(record) / 5)}`;
+      if (key !== previous) {
+        console.log(plainList([record]));
+        previous = key;
       }
-      if (state === "failed") throw new Error(failure ?? "La descarga ha fallado");
-      if (toggle) {
-        toggle = false;
-        if (state === "paused") {
-          await manager.resume(id);
-          state = "active";
-        } else {
-          await manager.pause(id);
-          state = "paused";
-        }
-      }
-      await new Promise((done) => setTimeout(done, 500));
+      if (record.state === "failed")
+        throw new Error(record.error ?? "The download failed.");
+      if (record.state === "completed" || record.state === "removed") return;
+      await delay(750);
     }
-    console.log("\nDetenido. Repite el mismo comando para continuar.");
   } finally {
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
-    if (process.stdin.isTTY) {
-      process.stdin.off("keypress", onKey);
-      process.stdin.setRawMode(false);
-      process.stdin.pause();
-    }
-    manager.shutdown();
-    await engine.close();
-    db.close();
+    const config = await request<CruxConfig>("settings").catch(() => null);
+    if (config?.onClose === "stopDownloads") await stopDaemon();
   }
 }

@@ -9,7 +9,9 @@ import {
   type PathEnv,
 } from "../src/config/index.js";
 
-function makeEnv(overrides: Partial<PathEnv> & { files?: Record<string, string> }): PathEnv {
+function makeEnv(
+  overrides: Partial<PathEnv> & { files?: Record<string, string> },
+): PathEnv {
   const { files = {}, ...rest } = overrides;
   return {
     platform: "linux",
@@ -22,9 +24,9 @@ function makeEnv(overrides: Partial<PathEnv> & { files?: Record<string, string> 
 
 describe("parseXdgDownloadDir", () => {
   it("expande $HOME", () => {
-    expect(parseXdgDownloadDir('XDG_DOWNLOAD_DIR="$HOME/Descargas"\n', "/home/ana")).toBe(
-      "/home/ana/Descargas",
-    );
+    expect(
+      parseXdgDownloadDir('XDG_DOWNLOAD_DIR="$HOME/Descargas"\n', "/home/ana"),
+    ).toBe("/home/ana/Descargas");
   });
 
   it("acepta rutas absolutas y comentarios alrededor", () => {
@@ -34,29 +36,40 @@ describe("parseXdgDownloadDir", () => {
   });
 
   it("devuelve null si no está definida", () => {
-    expect(parseXdgDownloadDir('XDG_MUSIC_DIR="$HOME/Música"', "/home/ana")).toBeNull();
+    expect(
+      parseXdgDownloadDir('XDG_MUSIC_DIR="$HOME/Música"', "/home/ana"),
+    ).toBeNull();
   });
 
   it("devuelve null si apunta al propio HOME (carpeta desactivada)", () => {
-    expect(parseXdgDownloadDir('XDG_DOWNLOAD_DIR="$HOME/"', "/home/ana")).toBeNull();
-    expect(parseXdgDownloadDir('XDG_DOWNLOAD_DIR="$HOME"', "/home/ana")).toBeNull();
+    expect(
+      parseXdgDownloadDir('XDG_DOWNLOAD_DIR="$HOME/"', "/home/ana"),
+    ).toBeNull();
+    expect(
+      parseXdgDownloadDir('XDG_DOWNLOAD_DIR="$HOME"', "/home/ana"),
+    ).toBeNull();
   });
 
   it("devuelve null si la ruta no es absoluta", () => {
-    expect(parseXdgDownloadDir('XDG_DOWNLOAD_DIR="Descargas"', "/home/ana")).toBeNull();
+    expect(
+      parseXdgDownloadDir('XDG_DOWNLOAD_DIR="Descargas"', "/home/ana"),
+    ).toBeNull();
   });
 });
 
 describe("getDownloadsDir", () => {
   it("macOS: ~/Downloads", () => {
-    expect(getDownloadsDir(makeEnv({ platform: "darwin", homeDir: "/Users/ana" }))).toBe(
-      "/Users/ana/Downloads",
-    );
+    expect(
+      getDownloadsDir(makeEnv({ platform: "darwin", homeDir: "/Users/ana" })),
+    ).toBe("/Users/ana/Downloads");
   });
 
   it("Linux: usa user-dirs.dirs si existe", () => {
     const env = makeEnv({
-      files: { "/home/ana/.config/user-dirs.dirs": 'XDG_DOWNLOAD_DIR="$HOME/Descargas"' },
+      files: {
+        "/home/ana/.config/user-dirs.dirs":
+          'XDG_DOWNLOAD_DIR="$HOME/Descargas"',
+      },
     });
     expect(getDownloadsDir(env)).toBe("/home/ana/Descargas");
   });
@@ -64,7 +77,9 @@ describe("getDownloadsDir", () => {
   it("Linux: respeta XDG_CONFIG_HOME", () => {
     const env = makeEnv({
       env: { XDG_CONFIG_HOME: "/cfg" },
-      files: { "/cfg/user-dirs.dirs": 'XDG_DOWNLOAD_DIR="$HOME/Telechargements"' },
+      files: {
+        "/cfg/user-dirs.dirs": 'XDG_DOWNLOAD_DIR="$HOME/Telechargements"',
+      },
     });
     expect(getDownloadsDir(env)).toBe("/home/ana/Telechargements");
   });
@@ -96,7 +111,9 @@ describe("getDownloadsDir", () => {
   });
 
   it("otros sistemas (freebsd): ~/Downloads", () => {
-    expect(getDownloadsDir(makeEnv({ platform: "freebsd" }))).toBe("/home/ana/Downloads");
+    expect(getDownloadsDir(makeEnv({ platform: "freebsd" }))).toBe(
+      "/home/ana/Downloads",
+    );
   });
 });
 
@@ -108,25 +125,35 @@ describe("resolveDownloadDir / resolveTorrentDir", () => {
   });
 
   it("usa Descargas del sistema si downloadDir es null", () => {
-    expect(resolveDownloadDir({ downloadDir: null }, env)).toBe("/Users/ana/Downloads");
+    expect(resolveDownloadDir({ downloadDir: null }, env)).toBe(
+      "/Users/ana/Downloads",
+    );
   });
 
   it("torrents: carpeta propia, o la de descargas si es null", () => {
-    expect(resolveTorrentDir({ downloadDir: "/dl", torrentDir: "/tor" }, env)).toBe("/tor");
-    expect(resolveTorrentDir({ downloadDir: "/dl", torrentDir: null }, env)).toBe("/dl");
-    expect(resolveTorrentDir({ downloadDir: null, torrentDir: null }, env)).toBe(
-      "/Users/ana/Downloads",
-    );
+    expect(
+      resolveTorrentDir({ downloadDir: "/dl", torrentDir: "/tor" }, env),
+    ).toBe("/tor");
+    expect(
+      resolveTorrentDir({ downloadDir: "/dl", torrentDir: null }, env),
+    ).toBe("/dl");
+    expect(
+      resolveTorrentDir({ downloadDir: null, torrentDir: null }, env),
+    ).toBe("/Users/ana/Downloads");
   });
 });
 
 describe("getConfigDir / getConfigFilePath", () => {
   it("Linux/macOS: ~/.config/crux/config.json", () => {
-    expect(getConfigFilePath(makeEnv({}))).toBe("/home/ana/.config/crux/config.json");
+    expect(getConfigFilePath(makeEnv({}))).toBe(
+      "/home/ana/.config/crux/config.json",
+    );
   });
 
   it("respeta XDG_CONFIG_HOME", () => {
-    expect(getConfigDir(makeEnv({ env: { XDG_CONFIG_HOME: "/cfg" } }))).toBe("/cfg/crux");
+    expect(getConfigDir(makeEnv({ env: { XDG_CONFIG_HOME: "/cfg" } }))).toBe(
+      "/cfg/crux",
+    );
   });
 
   it("Windows: %APPDATA%\\crux", () => {
@@ -135,11 +162,15 @@ describe("getConfigDir / getConfigFilePath", () => {
       homeDir: "C:\\Users\\ana",
       env: { APPDATA: "C:\\Users\\ana\\AppData\\Roaming" },
     });
-    expect(getConfigFilePath(env)).toBe("C:\\Users\\ana\\AppData\\Roaming\\crux\\config.json");
+    expect(getConfigFilePath(env)).toBe(
+      "C:\\Users\\ana\\AppData\\Roaming\\crux\\config.json",
+    );
   });
 
   it("CRUX_CONFIG_DIR tiene prioridad", () => {
-    expect(getConfigDir(makeEnv({ env: { CRUX_CONFIG_DIR: "/mi/cfg" } }))).toBe("/mi/cfg");
+    expect(getConfigDir(makeEnv({ env: { CRUX_CONFIG_DIR: "/mi/cfg" } }))).toBe(
+      "/mi/cfg",
+    );
   });
 
   it("ignora CRUX_CONFIG_DIR relativo", () => {

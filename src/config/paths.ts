@@ -51,16 +51,24 @@ function absoluteOrNull(p: PathEnv, value: string | undefined): string | null {
  * definida, no es absoluta o apunta al propio HOME (XDG usa `$HOME` para
  * indicar "carpeta desactivada").
  */
-export function parseXdgDownloadDir(content: string, homeDir: string): string | null {
+export function parseXdgDownloadDir(
+  content: string,
+  homeDir: string,
+): string | null {
   const match = /^\s*XDG_DOWNLOAD_DIR\s*=\s*"?([^"\n]*)"?\s*$/m.exec(content);
   const raw = match?.[1]?.trim();
   if (!raw) return null;
 
-  const expanded = raw.replace(/^\$HOME(?=\/|$)/, homeDir).replace(/^\$\{HOME\}(?=\/|$)/, homeDir);
+  const expanded = raw
+    .replace(/^\$HOME(?=\/|$)/, homeDir)
+    .replace(/^\$\{HOME\}(?=\/|$)/, homeDir);
   if (!path.posix.isAbsolute(expanded)) return null;
 
   const normalized = path.posix.normalize(expanded).replace(/\/+$/, "");
-  if (normalized === "" || normalized === path.posix.normalize(homeDir).replace(/\/+$/, "")) {
+  if (
+    normalized === "" ||
+    normalized === path.posix.normalize(homeDir).replace(/\/+$/, "")
+  ) {
     return null;
   }
   return normalized;
@@ -80,9 +88,11 @@ export function getDownloadsDir(p: PathEnv = defaultPathEnv()): string {
   const pf = pathFor(p.platform);
 
   if (p.platform === "linux") {
-    const configHome = absoluteOrNull(p, p.env.XDG_CONFIG_HOME) ?? pf.join(p.homeDir, ".config");
+    const configHome =
+      absoluteOrNull(p, p.env.XDG_CONFIG_HOME) ?? pf.join(p.homeDir, ".config");
     const content = p.readTextFile(pf.join(configHome, "user-dirs.dirs"));
-    const xdg = content === null ? null : parseXdgDownloadDir(content, p.homeDir);
+    const xdg =
+      content === null ? null : parseXdgDownloadDir(content, p.homeDir);
     if (xdg) return xdg;
   }
 
@@ -130,11 +140,14 @@ export function getConfigDir(p: PathEnv = defaultPathEnv()): string {
   if (override) return override;
 
   if (p.platform === "win32") {
-    const appData = absoluteOrNull(p, p.env.APPDATA) ?? pf.join(p.homeDir, "AppData", "Roaming");
+    const appData =
+      absoluteOrNull(p, p.env.APPDATA) ??
+      pf.join(p.homeDir, "AppData", "Roaming");
     return pf.join(appData, "crux");
   }
 
-  const configHome = absoluteOrNull(p, p.env.XDG_CONFIG_HOME) ?? pf.join(p.homeDir, ".config");
+  const configHome =
+    absoluteOrNull(p, p.env.XDG_CONFIG_HOME) ?? pf.join(p.homeDir, ".config");
   return pf.join(configHome, "crux");
 }
 
