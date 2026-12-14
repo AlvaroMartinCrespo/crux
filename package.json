@@ -1,0 +1,38 @@
+{
+  "name": "crux",
+  "version": "0.0.1",
+  "description": "Universal terminal download manager — everything you download, one terminal.",
+  "type": "module",
+  "bin": {
+    "crux": "./dist/cli/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx src/cli/index.ts",
+    "start": "node dist/cli/index.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "download-manager",
+    "terminal",
+    "tui",
+    "aria2",
+    "torrent",
+    "cli"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "commander": "^15.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2"
+  }
+}
