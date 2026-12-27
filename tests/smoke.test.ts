@@ -25,7 +25,8 @@ describe("CLI (smoke)", () => {
   it("muestra la ayuda con el argumento y las opciones principales", () => {
     const help = runCli("--help");
     expect(help).toContain("crux");
-    expect(help).toContain("[target]");
+    expect(help).toContain("[targets...]");
+    expect(help).toContain("multi-part");
     expect(help).toContain("--output");
     expect(help).toContain("daemon");
   });

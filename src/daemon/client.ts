@@ -26,12 +26,24 @@ export async function request<T = unknown>(
       output: resolve(params.output.replace(/^~(?=[/\\]|$)/, homedir())),
     };
   if (method === "add" && params.target) {
-    const link = parseLink(params.target);
-    if (link.kind === "torrent" && link.source === "file")
-      params = {
-        ...params,
-        target: resolve(link.location.replace(/^~(?=[/\\]|$)/, homedir())),
-      };
+    const normalize = (line: string): string => {
+      const link = parseLink(line);
+      if (link.kind === "torrent" && link.source === "file")
+        return resolve(link.location.replace(/^~(?=[/\\]|$)/, homedir()));
+      return line;
+    };
+    const lines = params.target.split(/\r?\n/);
+    params = {
+      ...params,
+      target:
+        lines.length === 1
+          ? normalize(params.target)
+          : lines
+              .map((line) => line.trim())
+              .filter(Boolean)
+              .map(normalize)
+              .join("\n"),
+    };
   }
   const { token } = JSON.parse(
     await readFile(join(dir, "daemon.json"), "utf8"),

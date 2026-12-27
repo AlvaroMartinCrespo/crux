@@ -71,6 +71,34 @@ describe("DownloadManager", () => {
     expect(repo.get(second)?.state).toBe("active");
   });
 
+  it("stores a multi-part target as one download and sends one bundle to the engine", async () => {
+    const add = vi.fn(async (_link: unknown, _dir: string) => "g1");
+    const repo = new DownloadRepository(openDatabase(":memory:"));
+    const manager = new DownloadManager({ ...engine, add }, repo);
+    const target = "https://x.test/a.part1.rar\nhttps://x.test/a.part2.rar";
+    const id = await manager.add(target, "/tmp");
+    expect(repo.get(id)?.target).toBe(target);
+    expect(repo.list()).toHaveLength(1);
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(add).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "bundle",
+        engine: "multi",
+        parts: [
+          expect.objectContaining({
+            kind: "https",
+            url: "https://x.test/a.part1.rar",
+          }),
+          expect.objectContaining({
+            kind: "https",
+            url: "https://x.test/a.part2.rar",
+          }),
+        ],
+      }),
+      "/tmp",
+    );
+  });
+
   it("does not duplicate a live download", async () => {
     const { manager } = setup();
     const first = await manager.add("https://x.test/a.zip", "/tmp");

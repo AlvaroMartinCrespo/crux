@@ -4,6 +4,7 @@ import { Box, Text, useApp, useInput } from "ink";
 import open from "open";
 import clipboard from "clipboardy";
 import {
+  archiveRoots,
   extractArchive,
   listArchive,
   mountIso,
@@ -11,7 +12,12 @@ import {
 } from "../archive/index.js";
 import type { CruxConfig } from "../config/schema.js";
 import { request, stopDaemon } from "../daemon/client.js";
-import type { DownloadRecord } from "../storage/repositories/downloads.js";
+import type { DownloadRecord } from "../interfaces.js";
+import {
+  isDownloadable,
+  normalizeTargetInput,
+  parseLink,
+} from "../utils/link-parser.js";
 import {
   bytes,
   downloadName,
@@ -49,12 +55,93 @@ interface Prompt {
   /** Validates and applies submitted text. */
   submit: (value: string) => Promise<void>;
 }
+/** Scrollable help text; every row remains readable without color or icons. */
+const HELP_LINES = [
+  "N adds a direct link, MEGA share, public host page, video URL, magnet or torrent.",
+  "You can paste several links separated by spaces to group them as one download.",
+  "M adds a multi-part download: enter how many parts, then each part link.",
+  "Multi-part archives are extracted together once all parts have downloaded.",
+  "Torrents and magnets use public trackers, DHT and a stall timeout for stuck peers.",
+  "Space pauses or resumes the selected download, including failed transfers.",
+  "A opens actions: details, folder, archive inspection/extraction and more.",
+  "D offers separate history, cancellation and tracked file deletion actions.",
+  "S edits settings with friendly descriptions; restart the daemon after engine changes.",
+  "Arrows scroll lists and detail menus; Escape always returns to the list.",
+  "Q closes this panel. Downloads continue unless onClose is stopDownloads.",
+  "Supported public hosts include Gofile, 1fichier, MediaFire, Pixeldrain, SourceForge, Dropbox and MEGA.",
+  "For screen readers and scripts, use crux --plain, crux list --json or crux <link> --background.",
+  "Run crux doctor to check aria2, yt-dlp, FFmpeg and 7-Zip.",
+];
 /** Contextual action displayed as a selectable menu row. */
 interface Action {
   /** Visible action name. */
   label: string;
   /** Operation to run when selected. */
   run: () => Promise<unknown>;
+}
+
+/** Friendly labels and guidance for raw setting keys. */
+const SETTING_INFO: Record<string, { label: string; hint: string }> = {
+  downloadDir: {
+    label: "Download folder",
+    hint: "Folder path, or empty for the system Downloads folder",
+  },
+  torrentDir: {
+    label: "Torrent folder",
+    hint: "Folder path, or empty to use the download folder",
+  },
+  maxConcurrentDownloads: {
+    label: "Simultaneous downloads",
+    hint: "Whole number from 1 to 20 (restart daemon)",
+  },
+  maxConnectionsPerDownload: {
+    label: "Connections per download",
+    hint: "Whole number from 1 to 16 for aria2 (restart daemon)",
+  },
+  globalSpeedLimit: {
+    label: "Global speed limit",
+    hint: "Bytes per second; 0 means unlimited (restart daemon)",
+  },
+  perDownloadSpeedLimit: {
+    label: "Per-download speed limit",
+    hint: "Bytes per second; 0 means unlimited (restart daemon)",
+  },
+  onClose: {
+    label: "Action when closing CRUX",
+    hint: "keepDownloading or stopDownloads",
+  },
+  keepHistory: {
+    label: "Keep completed history",
+    hint: "true or false",
+  },
+  autoExtract: {
+    label: "Auto-extract archives",
+    hint: "true or false; extracts to .extracted folders without overwriting",
+  },
+  notifications: {
+    label: "Desktop notifications",
+    hint: "true or false; depends on the desktop session",
+  },
+};
+
+/** Compute a scrollable window that keeps the selected row visible. */
+function menuWindow(
+  index: number,
+  length: number,
+  rows: number,
+): { start: number; end: number } {
+  const visible = Math.max(1, rows);
+  const start = Math.max(
+    0,
+    Math.min(index - visible + 1, Math.max(0, length - visible)),
+  );
+  return { start, end: Math.min(length, start + visible) };
+}
+
+/** Choose the primary archive root for a completed record when possible. */
+function archiveRootFor(record: DownloadRecord): string | undefined {
+  const paths = record.files.map((file) => file.path);
+  return archiveRoots(paths)[0] ?? paths[0];
 }
 
 /** Accessible keyboard-driven terminal dashboard shared by all download engines. */
@@ -84,9 +171,20 @@ export function App() {
   const selectedIndex = Math.min(selected, Math.max(0, filtered.length - 1));
   const current = filtered[selectedIndex];
   const visibleRows = Math.max(1, size.height - 13);
+  const menuRows = Math.max(1, size.height - 7);
   const offset = Math.max(0, selectedIndex - visibleRows + 1);
   const compact = size.width < 76;
   const settingEntries = Object.entries(settings ?? {});
+  const actionWindow = menuWindow(menuIndex, actions.length, menuRows);
+  const settingWindow = menuWindow(
+    menuIndex,
+    settingEntries.length,
+    menuRows - 1,
+  );
+  const archiveRows = Math.max(1, size.height - 5);
+  const archiveWindow = menuWindow(menuIndex, members.length, archiveRows);
+  const helpRows = Math.max(1, size.height - 4);
+  const helpWindow = menuWindow(menuIndex, HELP_LINES.length, helpRows);
 
   useEffect(() => {
     let active = true;
@@ -134,6 +232,7 @@ export function App() {
 
   /** Open a labeled input field; Escape returns to the download list. */
   function ask(label: string, submit: Prompt["submit"], value = ""): void {
+    setBusy(false);
     setPrompt({ label, submit, value });
     setView("input");
   }
@@ -170,6 +269,57 @@ export function App() {
     } finally {
       extraction.current = null;
     }
+  }
+
+  /** Ask for a destination and add one or several links as a single record. */
+  function addTarget(target: string): void {
+    ask("Destination folder (leave empty for default)", async (output) => {
+      await request("add", { target, ...(output ? { output } : {}) });
+    });
+  }
+
+  /** Add a direct, magnet, torrent, host or media link; space-separated links are grouped. */
+  function startAdd(): void {
+    ask(
+      "Download URL, video page, magnet or .torrent path (separate several links with spaces)",
+      async (value) => {
+        if (!value) throw new Error("Enter a download link.");
+        const target = normalizeTargetInput(value);
+        const link = parseLink(target);
+        if (!isDownloadable(link)) throw new Error(link.reason);
+        addTarget(target);
+      },
+    );
+  }
+
+  /** Guided multi-part entry: ask the count, then each part, then one destination. */
+  function startMultipartAdd(): void {
+    ask("Number of parts (2-50)", async (value) => {
+      const count = Number(value.trim());
+      if (!Number.isInteger(count) || count < 2 || count > 50)
+        throw new Error("Enter a whole number of parts from 2 to 50.");
+      const parts: string[] = [];
+      const askPart = (): void => {
+        const label = `Part ${parts.length + 1} of ${count} URL, video page, magnet or .torrent path`;
+        ask(label, async (part) => {
+          if (!part) throw new Error("Enter a download link.");
+          const normalized = part.trim();
+          const link = parseLink(normalized);
+          if (!isDownloadable(link))
+            throw new Error(`Part ${parts.length + 1}: ${link.reason}`);
+          const next = normalizeTargetInput(normalized);
+          const multiple = parseLink(next);
+          if (multiple.kind === "bundle" || !isDownloadable(multiple))
+            throw new Error(
+              `Part ${parts.length + 1}: enter exactly one link.`,
+            );
+          parts.push(next);
+          if (parts.length < count) askPart();
+          else addTarget(parts.join("\n"));
+        });
+      };
+      askPart();
+    });
   }
 
   /** Expose advanced settings without requiring command syntax. */
@@ -253,9 +403,10 @@ export function App() {
       {
         label: "Inspect archive / select files to extract",
         run: async () => {
-          if (record.state !== "completed" || !record.files[0])
+          if (record.state !== "completed")
             throw new Error("Choose a completed archive.");
-          const file = record.files[0].path;
+          const file = archiveRootFor(record);
+          if (!file) throw new Error("Choose a completed archive.");
           setMembers(await listArchive(file));
           setArchiveFile(file);
           setMenuIndex(0);
@@ -263,14 +414,13 @@ export function App() {
         },
       },
       {
-        label: "Extract archive to a new folder",
+        label: "Extract archive(s) to new .extracted folders",
         run: async () => {
-          if (record.state !== "completed" || !record.files[0])
+          if (record.state !== "completed")
             throw new Error("Choose a completed archive.");
-          await extract(
-            record.files[0].path,
-            `${record.files[0].path}.extracted`,
-          );
+          const roots = archiveRoots(record.files.map((file) => file.path));
+          if (!roots.length) throw new Error("Choose a completed archive.");
+          for (const root of roots) await extract(root, `${root}.extracted`);
         },
       },
       {
@@ -301,10 +451,13 @@ export function App() {
         setView("main");
         return;
       }
-      if (key.return) {
+      const newline = input.search(/[\r\n]/);
+      if (key.return || newline >= 0) {
         const field = prompt;
+        const typed = newline >= 0 ? input.slice(0, newline) : "";
+        const value = `${field.value}${typed}`.trim();
         setView("main");
-        run(() => field.submit(field.value.trim()));
+        run(() => field.submit(value));
         return;
       }
       if (key.backspace || key.delete)
@@ -340,11 +493,19 @@ export function App() {
       run(quit);
       return;
     }
+    if (view === "help") {
+      if (key.upArrow) setMenuIndex(Math.max(0, menuIndex - 1));
+      if (key.downArrow)
+        setMenuIndex(
+          Math.min(Math.max(0, HELP_LINES.length - 1), menuIndex + 1),
+        );
+      return;
+    }
     if (view === "archive") {
       if (key.upArrow) setMenuIndex(Math.max(0, menuIndex - 1));
       if (key.downArrow)
-        setMenuIndex(Math.min(members.length - 1, menuIndex + 1));
-      if (input.toLowerCase() === "x")
+        setMenuIndex(Math.min(Math.max(0, members.length - 1), menuIndex + 1));
+      if (input.toLowerCase() === "x" && members.length)
         ask(
           "Member numbers separated by commas (empty = all files)",
           async (value) => {
@@ -368,7 +529,7 @@ export function App() {
     if (view === "actions" || view === "delete") {
       if (key.upArrow) setMenuIndex(Math.max(0, menuIndex - 1));
       if (key.downArrow)
-        setMenuIndex(Math.min(actions.length - 1, menuIndex + 1));
+        setMenuIndex(Math.min(Math.max(0, actions.length - 1), menuIndex + 1));
       if (key.return && actions[menuIndex]) {
         const action = actions[menuIndex];
         if (view === "delete") confirm(action);
@@ -382,11 +543,14 @@ export function App() {
     if (view === "settings") {
       if (key.upArrow) setMenuIndex(Math.max(0, menuIndex - 1));
       if (key.downArrow)
-        setMenuIndex(Math.min(settingEntries.length - 1, menuIndex + 1));
+        setMenuIndex(
+          Math.min(Math.max(0, settingEntries.length - 1), menuIndex + 1),
+        );
       if (key.return && settingEntries[menuIndex]) {
         const [name, value] = settingEntries[menuIndex];
+        const info = SETTING_INFO[name];
         ask(
-          name,
+          `${info?.label ?? name} (${name})${info ? ` - ${info.hint}` : ""}`,
           async (inputValue) => {
             const parsed =
               typeof value === "number"
@@ -399,6 +563,8 @@ export function App() {
               !["true", "false"].includes(inputValue)
             )
               throw new Error("Enter true or false.");
+            if (typeof value === "number" && !Number.isFinite(parsed))
+              throw new Error("Enter a number.");
             setSettings(
               await request<CruxConfig>("save-settings", {
                 settings: { [name]: parsed },
@@ -437,25 +603,18 @@ export function App() {
         );
       });
     if (input.toLowerCase() === "a" && current) showActions(current);
-    if (input.toLowerCase() === "n")
-      ask(
-        "Download URL, video page, magnet or .torrent path",
-        async (target) => {
-          ask(
-            "Destination folder (leave empty for default)",
-            async (output) => {
-              await request("add", { target, ...(output ? { output } : {}) });
-            },
-          );
-        },
-      );
+    if (input.toLowerCase() === "n") startAdd();
+    if (input.toLowerCase() === "m") startMultipartAdd();
     if (input.toLowerCase() === "s")
       run(async () => {
         setSettings(await request<CruxConfig>("settings"));
         setMenuIndex(0);
         setView("settings");
       });
-    if (input === "?") setView("help");
+    if (input === "?") {
+      setMenuIndex(0);
+      setView("help");
+    }
     if (input.toLowerCase() === "d" && current) {
       setActions([
         {
@@ -520,7 +679,8 @@ export function App() {
           <Box flexDirection="column" minHeight={visibleRows}>
             {!filtered.length && (
               <Text dimColor>
-                No downloads in this view. Press N to add a link.
+                No downloads in this view. Press N to add a link or M for
+                multi-part.
               </Text>
             )}
             {filtered
@@ -581,7 +741,8 @@ export function App() {
             Arrows Select / Tab Filter / Space Pause or Resume / Enter Details
           </Text>
           <Text dimColor>
-            N New / A Actions / D Delete / S Settings / ? Help / Q Quit
+            N New / M Multi-part / A Actions / D Delete / S Settings / ? Help /
+            Q Quit
           </Text>
         </>
       )}
@@ -624,13 +785,23 @@ export function App() {
           <Text bold>
             {view === "delete" ? "DELETE OPTIONS" : "DOWNLOAD ACTIONS"}
           </Text>
-          {actions.map((action, index) => (
-            <Text key={action.label} inverse={index === menuIndex}>
-              {index === menuIndex ? "> " : "  "}
-              {action.label}
-            </Text>
-          ))}
-          <Text dimColor>Arrows Select / Enter Choose / Escape Back</Text>
+          {actions
+            .slice(actionWindow.start, actionWindow.end)
+            .map((action, offsetIndex) => {
+              const index = actionWindow.start + offsetIndex;
+              return (
+                <Text key={action.label} inverse={index === menuIndex}>
+                  {index === menuIndex ? "> " : "  "}
+                  {action.label}
+                </Text>
+              );
+            })}
+          <Text dimColor>
+            {actions.length > menuRows
+              ? `${menuIndex + 1}/${actions.length} / `
+              : ""}
+            Arrows Scroll or Select / Enter Choose / Escape Back
+          </Text>
         </Box>
       )}
       {view === "input" && prompt && (
@@ -643,19 +814,26 @@ export function App() {
       {view === "archive" && (
         <Box flexDirection="column" paddingX={1}>
           <Text bold>ARCHIVE CONTENTS</Text>
+          <Text dimColor wrap="truncate-end">
+            File: {text(archiveFile)}
+          </Text>
           {members
-            .slice(
-              Math.max(0, menuIndex - visibleRows + 1),
-              Math.max(0, menuIndex - visibleRows + 1) + visibleRows,
-            )
-            .map((member, index) => (
-              <Text key={member.path} wrap="truncate-end">
-                {Math.max(0, menuIndex - visibleRows + 1) + index + 1}.{" "}
-                {member.directory ? "[dir]" : bytes(member.size)}{" "}
-                {text(member.path)}
-              </Text>
-            ))}
-          <Text dimColor>Arrows Scroll / X Extract / Escape Back</Text>
+            .slice(archiveWindow.start, archiveWindow.end)
+            .map((member, offsetIndex) => {
+              const index = archiveWindow.start + offsetIndex;
+              return (
+                <Text key={member.path} wrap="truncate-end">
+                  {index + 1}. {member.directory ? "[dir]" : bytes(member.size)}{" "}
+                  {text(member.path)}
+                </Text>
+              );
+            })}
+          <Text dimColor>
+            {members.length > archiveRows
+              ? `${menuIndex + 1}/${members.length} / `
+              : ""}
+            Arrows Scroll / X Extract / Escape Back
+          </Text>
         </Box>
       )}
       {view === "confirm" && (
@@ -669,35 +847,53 @@ export function App() {
       {view === "settings" && (
         <Box flexDirection="column" paddingX={1}>
           <Text bold>SETTINGS</Text>
-          {settingEntries.map(([name, value], index) => (
-            <Text key={name} inverse={index === menuIndex} wrap="truncate-end">
-              {index === menuIndex ? "> " : "  "}
-              {name}: {value === null ? "system default" : String(value)}
+          {settingEntries
+            .slice(settingWindow.start, settingWindow.end)
+            .map(([name, value], offsetIndex) => {
+              const index = settingWindow.start + offsetIndex;
+              const info = SETTING_INFO[name];
+              return (
+                <Text
+                  key={name}
+                  inverse={index === menuIndex}
+                  wrap="truncate-end"
+                >
+                  {index === menuIndex ? "> " : "  "}
+                  {info?.label ?? name}:{" "}
+                  {value === null ? "system default" : String(value)}
+                </Text>
+              );
+            })}
+          {settingEntries[menuIndex] && (
+            <Text dimColor wrap="truncate-end">
+              {SETTING_INFO[settingEntries[menuIndex][0]]?.hint ??
+                `Setting key: ${settingEntries[menuIndex][0]}`}
             </Text>
-          ))}
-          <Text dimColor>Enter Edit / Escape Back</Text>
+          )}
+          <Text dimColor>
+            {settingEntries.length > menuRows - 1
+              ? `${menuIndex + 1}/${settingEntries.length} / `
+              : ""}
+            Arrows Scroll or Select / Enter Edit / Escape Back
+          </Text>
         </Box>
       )}
       {view === "help" && (
         <Box flexDirection="column" paddingX={1}>
           <Text bold>HELP</Text>
-          <Text>
-            N adds a direct link, MEGA share, video URL, magnet or torrent.
+          {HELP_LINES.slice(helpWindow.start, helpWindow.end).map(
+            (line, index) => (
+              <Text key={line} wrap="wrap">
+                {helpWindow.start + index + 1}. {line}
+              </Text>
+            ),
+          )}
+          <Text dimColor>
+            {HELP_LINES.length > helpRows
+              ? `${menuIndex + 1}/${HELP_LINES.length} / `
+              : ""}
+            Arrows Scroll / Escape Back
           </Text>
-          <Text>
-            Space pauses or resumes the selected download, including failed
-            transfers.
-          </Text>
-          <Text>
-            Q closes this panel. Downloads continue unless onClose is
-            stopDownloads.
-          </Text>
-          <Text>
-            D offers separate history, cancellation and file deletion actions.
-          </Text>
-          <Text>For screen readers, use crux --plain or crux list --json.</Text>
-          <Text>Missing download tools? Run crux doctor.</Text>
-          <Text dimColor>Escape Back</Text>
         </Box>
       )}
       {(busy || message) && (

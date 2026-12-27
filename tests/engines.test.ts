@@ -6,7 +6,14 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { Readable } from "node:stream";
 import { File } from "megajs";
-import { startAria2 } from "../src/engines/aria2/index.js";
+import { aggregateStatus } from "../src/engines/aggregate.js";
+import {
+  fetchTorrent,
+  PUBLIC_TRACKERS,
+  startAria2,
+  toStatus,
+  withPublicTrackers,
+} from "../src/engines/aria2/index.js";
 import {
   MediaEngine,
   parseMediaProgress,
@@ -59,6 +66,142 @@ describe("media adapter", () => {
       files: [{ path: "/downloads/video.mp4" }],
     });
     await engine.close();
+  });
+});
+
+describe("multi-part and torrent helpers", () => {
+  it("adds missing public trackers to a magnet once", () => {
+    const uri = `magnet:?xt=urn:btih:${"a".repeat(40)}&tr=${encodeURIComponent(PUBLIC_TRACKERS[0]!)}`;
+    const withTrackers = withPublicTrackers(uri);
+    expect(withTrackers.match(/tr=/g)?.length).toBe(PUBLIC_TRACKERS.length);
+    expect(withTrackers).toContain(encodeURIComponent(PUBLIC_TRACKERS[1]!));
+    expect(withPublicTrackers(withTrackers)).toBe(withTrackers);
+  });
+
+  it("maps aria2 errors and stalled torrents to actionable messages", () => {
+    expect(
+      toStatus({
+        gid: "g1",
+        status: "error",
+        totalLength: "0",
+        completedLength: "0",
+        downloadSpeed: "0",
+        errorCode: "2",
+        errorMessage: "timeout",
+      }),
+    ).toMatchObject({
+      state: "failed",
+      error: expect.stringContaining("Timed out with no progress"),
+    });
+    expect(
+      toStatus({
+        gid: "g2",
+        status: "error",
+        totalLength: "0",
+        completedLength: "0",
+        downloadSpeed: "0",
+        errorCode: "9",
+      }),
+    ).toMatchObject({ error: expect.stringContaining("disk space") });
+  });
+
+  it("fetches remote torrent data and rejects HTML pages", async () => {
+    const data = Buffer.from("d4:infod4:name1:xee");
+    const server = createServer((request, response) => {
+      if (request.url === "/bad") {
+        response.writeHead(200, { "Content-Type": "text/html" });
+        response.end("<html>not a torrent</html>");
+        return;
+      }
+      if (request.url === "/missing") {
+        response.writeHead(404);
+        response.end("missing");
+        return;
+      }
+      response.writeHead(200, { "Content-Type": "application/x-bittorrent" });
+      response.end(data);
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string")
+        throw new Error("Expected a TCP server address.");
+      const base = `http://127.0.0.1:${address.port}`;
+      expect(await fetchTorrent(`${base}/file.torrent`)).toBe(
+        data.toString("base64"),
+      );
+      await expect(fetchTorrent(`${base}/bad`)).rejects.toThrow(
+        "HTML page or invalid data",
+      );
+      await expect(fetchTorrent(`${base}/missing`)).rejects.toThrow("HTTP 404");
+    } finally {
+      await new Promise<void>((done) => server.close(() => done()));
+    }
+  });
+
+  it("aggregates multi-part status, files and errors with clear precedence", () => {
+    const completed = {
+      id: "a",
+      state: "completed" as const,
+      totalBytes: 10,
+      completedBytes: 10,
+      bytesPerSecond: 0,
+      files: [
+        {
+          index: 1,
+          path: "/tmp/a.part1.rar",
+          totalBytes: 10,
+          completedBytes: 10,
+          selected: true,
+        },
+      ],
+    };
+    const active = {
+      id: "b",
+      state: "active" as const,
+      totalBytes: 20,
+      completedBytes: 5,
+      bytesPerSecond: 30,
+      connections: 2,
+      seeders: 4,
+      files: [
+        {
+          index: 1,
+          path: "/tmp/a.part2.rar",
+          totalBytes: 20,
+          completedBytes: 5,
+          selected: true,
+        },
+      ],
+    };
+    expect(aggregateStatus("bundle", [completed, active])).toMatchObject({
+      id: "bundle",
+      state: "active",
+      totalBytes: 30,
+      completedBytes: 15,
+      bytesPerSecond: 30,
+      connections: 2,
+      seeders: 4,
+      files: [
+        { index: 1, path: "/tmp/a.part1.rar" },
+        { index: 2, path: "/tmp/a.part2.rar" },
+      ],
+    });
+    expect(
+      aggregateStatus("bundle", [completed, { ...completed, id: "c" }]).state,
+    ).toBe("completed");
+    expect(
+      aggregateStatus("bundle", [
+        { ...completed, state: "failed", error: "One failed" },
+        { ...completed, state: "failed", error: "Two failed" },
+      ]),
+    ).toMatchObject({
+      state: "failed",
+      error: "One failed | Two failed",
+    });
+    expect(aggregateStatus("empty", [])).toMatchObject({
+      state: "failed",
+    });
   });
 });
 

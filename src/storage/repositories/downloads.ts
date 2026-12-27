@@ -1,29 +1,13 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
-import type { DownloadFile, DownloadState } from "../../engines/types.js";
+import type {
+  DownloadFile,
+  DownloadRecord,
+  DownloadState,
+} from "../../interfaces.js";
 
-export interface DownloadRecord {
-  id: number;
-  target: string;
-  dir: string;
-  state: DownloadState;
-  totalBytes: number;
-  completedBytes: number;
-  error: string | null;
-  /** Proceso que la está gestionando, si hay alguno. */
-  pid: number | null;
-  /** Latest transfer speed; zero for inactive downloads. */
-  bytesPerSecond: number;
-  /** Files and per-file progress reported by the engine. */
-  files: DownloadFile[];
-  /** Connected peers or HTTP connections. */
-  connections: number;
-  /** Available torrent seeders. */
-  seeders: number;
-  /** Higher values run first within the queue. */
-  priority: number;
-}
+export type { DownloadRecord } from "../../interfaces.js";
 
-type Changes = Partial<Omit<DownloadRecord, "id" | "target">>;
+type Changes = Partial<Omit<DownloadRecord, "id" | "target" | "project">>;
 
 const COLUMNS = {
   state: "state",
@@ -81,7 +65,9 @@ export class DownloadRepository {
   }
 
   update(id: number, changes: Changes): void {
-    const keys = Object.keys(changes) as (keyof Changes)[];
+    const keys = (Object.keys(changes) as (keyof Changes)[]).filter(
+      (key) => key in COLUMNS,
+    );
     if (keys.length === 0) return;
     const set = keys.map((key) => `${COLUMNS[key]} = ?`).join(", ");
     const values = keys.map((key) =>
@@ -111,3 +97,5 @@ export class DownloadRepository {
     return rows.map((row) => row.action);
   }
 }
+
+export type { DownloadState };

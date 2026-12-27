@@ -31,6 +31,7 @@ export interface RawStatus {
   totalLength: string;
   completedLength: string;
   downloadSpeed: string;
+  errorCode?: string;
   errorMessage?: string;
   followedBy?: string[];
   files?: {
@@ -44,14 +45,62 @@ export interface RawStatus {
   numSeeders?: string;
 }
 
+/** Additional public trackers used when magnets/torrents need peers. */
+export const PUBLIC_TRACKERS = [
+  "udp://tracker.opentrackr.org:1337/announce",
+  "udp://open.stealth.si:80/announce",
+  "udp://tracker.torrent.eu.org:451/announce",
+  "udp://exodus.desync.com:6969/announce",
+  "udp://tracker.openbittorrent.com:6969/announce",
+  "udp://opentracker.io:6969/announce",
+  "udp://tracker.moeking.me:6969/announce",
+];
+
+const ARIA2_ERROR_HINTS: Record<string, string> = {
+  "2": "Timed out with no progress. For torrents, no peers were found; check the tracker link, firewall or DHT, then retry.",
+  "3": "The server or file was not found (HTTP 404).",
+  "4": "The download exceeded the maximum number of retries.",
+  "5": "The download was too slow and was stopped.",
+  "6": "A network problem interrupted the download.",
+  "9": "Not enough disk space is available.",
+  "12": "A file with the same name already exists.",
+  "13": "A file conflict occurred at the destination.",
+  "18": "The server does not support resumable ranges.",
+  "19": "Checksum mismatch after downloading.",
+  "22": "HTTP authentication failed.",
+  "24": "The server returned an invalid HTTP response.",
+  "27": "The server returned an HTTP error status.",
+};
+
+function statusError(raw: RawStatus): string | undefined {
+  const message = raw.errorMessage?.trim();
+  const hint = raw.errorCode ? ARIA2_ERROR_HINTS[raw.errorCode] : undefined;
+  if (hint && message) return `${hint} (${message})`;
+  return hint ?? message;
+}
+
+/** Add public trackers that are missing from a magnet URI. */
+export function withPublicTrackers(uri: string): string {
+  let result = uri;
+  const lower = uri.toLowerCase();
+  for (const tracker of PUBLIC_TRACKERS) {
+    const encoded = encodeURIComponent(tracker).toLowerCase();
+    if (lower.includes(encoded) || lower.includes(tracker.toLowerCase()))
+      continue;
+    result += `${result.includes("?") ? "&" : "?"}tr=${encodeURIComponent(tracker)}`;
+  }
+  return result;
+}
+
 export function toStatus(raw: RawStatus): DownloadStatus {
+  const error = statusError(raw);
   return {
     id: raw.gid,
     state: STATES[raw.status] ?? "failed",
     totalBytes: Number(raw.totalLength),
     completedBytes: Number(raw.completedLength),
     bytesPerSecond: Number(raw.downloadSpeed),
-    ...(raw.errorMessage ? { error: raw.errorMessage } : {}),
+    ...(error ? { error } : {}),
     ...(raw.followedBy?.[0] ? { nextId: raw.followedBy[0] } : {}),
     files: raw.files?.map((file) => ({
       index: Number(file.index),
@@ -63,6 +112,31 @@ export function toStatus(raw: RawStatus): DownloadStatus {
     connections: Number(raw.connections ?? 0),
     seeders: Number(raw.numSeeders ?? 0),
   };
+}
+
+/** Fetch a remote .torrent payload and reject HTML error pages. */
+export async function fetchTorrent(url: string): Promise<string> {
+  const response = await fetch(url, {
+    redirect: "follow",
+    headers: { "User-Agent": "CRUX/0.0.1" },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok)
+    throw new Error(
+      `Could not download the torrent file (HTTP ${response.status} ${response.statusText}).`.trim(),
+    );
+  const declared = Number(response.headers.get("content-length") ?? 0);
+  if (declared > 20 * 1024 * 1024)
+    throw new Error("The torrent file is larger than 20 MiB.");
+  const data = Buffer.from(await response.arrayBuffer());
+  if (!data.length) throw new Error("The torrent file is empty.");
+  if (data.length > 20 * 1024 * 1024)
+    throw new Error("The torrent file is larger than 20 MiB.");
+  if (data[0] !== "d".charCodeAt(0))
+    throw new Error(
+      "The .torrent link returned an HTML page or invalid data instead of a torrent file.",
+    );
+  return data.toString("base64");
 }
 
 function freePort(): Promise<number> {
@@ -104,6 +178,14 @@ export async function startAria2(
       "--allow-overwrite=false",
       "--max-tries=5",
       "--retry-wait=3",
+      "--enable-dht=true",
+      "--enable-peer-exchange=true",
+      "--bt-enable-lpd=true",
+      `--bt-tracker=${PUBLIC_TRACKERS.join(",")}`,
+      "--bt-stop-timeout=180",
+      "--bt-tracker-connect-timeout=15",
+      "--bt-tracker-timeout=15",
+      "--bt-tracker-interval=60",
       `--max-concurrent-downloads=${config?.maxConcurrentDownloads ?? 3}`,
       `--max-overall-download-limit=${config?.globalSpeedLimit ?? 0}`,
       `--max-download-limit=${config?.perDownloadSpeedLimit ?? 0}`,
@@ -163,13 +245,28 @@ export async function startAria2(
         const data = (await readFile(link.location)).toString("base64");
         return call<string>("addTorrent", data, [], { dir });
       }
-      const uri =
-        link.kind === "magnet"
-          ? link.uri
-          : link.kind === "torrent"
-            ? link.location
-            : link.url;
-      return call<string>("addUri", [uri], { dir });
+      if (link.kind === "torrent" && link.source === "url") {
+        const data = await fetchTorrent(link.location);
+        return call<string>("addTorrent", data, [], { dir });
+      }
+      if (link.kind === "magnet")
+        return call<string>("addUri", [withPublicTrackers(link.uri)], {
+          dir,
+        });
+      if (
+        link.kind === "http" ||
+        link.kind === "https" ||
+        link.kind === "ftp" ||
+        link.kind === "sftp"
+      ) {
+        const options: Record<string, unknown> = { dir };
+        if (link.kind !== "ftp" && link.kind !== "sftp") {
+          if (link.headers?.length) options.header = link.headers;
+          if (link.fileName) options.out = link.fileName;
+        }
+        return call<string>("addUri", [link.url], options);
+      }
+      throw new Error("This link cannot be downloaded by aria2.");
     },
     status: async (id) => toStatus(await call<RawStatus>("tellStatus", id)),
     pause: async (id) => void (await call("pause", id)),

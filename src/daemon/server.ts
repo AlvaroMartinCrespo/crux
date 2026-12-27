@@ -12,7 +12,11 @@ import {
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import notifier from "node-notifier";
-import { detectArchive, extractArchive } from "../archive/index.js";
+import {
+  archiveRoots,
+  detectArchive,
+  extractArchive,
+} from "../archive/index.js";
 import {
   getConfigDir,
   loadConfig,
@@ -26,7 +30,12 @@ import type { DownloadEngine } from "../engines/types.js";
 import { openDatabase } from "../storage/database.js";
 import { DownloadRepository } from "../storage/repositories/downloads.js";
 import { deleteTrackedFile } from "../utils/files.js";
-import { isDownloadable, parseLink } from "../utils/link-parser.js";
+import {
+  isDownloadable,
+  parseLink,
+  usesAria2,
+  usesTorrentDirectory,
+} from "../utils/link-parser.js";
 import { requestSchema, socketPath } from "./protocol.js";
 
 /** Check ownership without mistaking permission errors for a dead process. */
@@ -111,11 +120,12 @@ export async function startServer(
           );
         }
       }
-      if (config.autoExtract)
-        for (const file of record.files) {
+      if (config.autoExtract) {
+        const roots = archiveRoots(record.files.map((file) => file.path));
+        for (const root of roots) {
           const operation = (async () => {
-            if (await detectArchive(file.path))
-              await extractArchive(file.path, `${file.path}.extracted`, {
+            if (await detectArchive(root))
+              await extractArchive(root, `${root}.extracted`, {
                 signal: extractionController.signal,
               });
           })()
@@ -132,6 +142,7 @@ export async function startServer(
             .finally(() => extractions.delete(operation));
           extractions.add(operation);
         }
+      }
     });
     let stopped = false;
     let queue = Promise.resolve();
@@ -167,7 +178,7 @@ export async function startServer(
             if (!isDownloadable(link)) throw new Error(link.reason);
             const output = resolve(
               request.output ??
-                (link.kind === "magnet" || link.kind === "torrent"
+                (usesTorrentDirectory(link)
                   ? resolveTorrentDir(config)
                   : resolveDownloadDir(config)),
             );
@@ -226,7 +237,7 @@ export async function startServer(
                 if (file.owned !== false)
                   await deleteTrackedFile(record.dir, file.path);
                 const link = parseLink(record.target);
-                if (isDownloadable(link) && link.engine === "aria2")
+                if (isDownloadable(link) && usesAria2(link))
                   await deleteTrackedFile(record.dir, `${file.path}.aria2`);
                 if (file.partialPath)
                   await deleteTrackedFile(record.dir, file.partialPath);

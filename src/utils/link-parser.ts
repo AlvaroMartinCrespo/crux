@@ -7,7 +7,7 @@
  */
 
 /** Motor que debe encargarse de la descarga. */
-export type EngineId = "aria2" | "mega" | "media";
+export type EngineId = "aria2" | "mega" | "media" | "host" | "multi";
 
 export interface HttpLink {
   kind: "http" | "https" | "ftp" | "sftp";
@@ -15,6 +15,30 @@ export interface HttpLink {
   raw: string;
   /** URL normalizada. */
   url: string;
+  /** Cabeceras adicionales aportadas por un resolvedor de host. */
+  headers?: string[];
+  /** Nombre de archivo sugerido por un resolvedor de host. */
+  fileName?: string;
+}
+
+/** Popular public file-hosting pages resolved to direct links before aria2. */
+export interface HostLink {
+  kind: "host";
+  engine: "host";
+  raw: string;
+  /** Normalized page URL. */
+  url: string;
+  /** Matched resolver domain, e.g. gofile.io. */
+  host: string;
+}
+
+/** Several links grouped into one durable download entry. */
+export interface BundleLink {
+  kind: "bundle";
+  engine: "multi";
+  raw: string;
+  /** Individual downloadable links, in the order supplied by the user. */
+  parts: DownloadableLink[];
 }
 
 export interface MagnetLink {
@@ -80,12 +104,40 @@ export type ParsedLink =
   | TorrentLink
   | MegaLink
   | MediaLink
+  | HostLink
+  | BundleLink
   | UnsupportedLink
   | InvalidLink;
 
 /** Resultado válido: algo que CRUX sabe descargar. */
 export type DownloadableLink =
-  HttpLink | MagnetLink | TorrentLink | MegaLink | MediaLink;
+  | HttpLink
+  | MagnetLink
+  | TorrentLink
+  | MegaLink
+  | MediaLink
+  | HostLink
+  | BundleLink;
+
+/** Entry result that can contain multiple targets (files) within a single project. */
+export interface MultiTargetEntry {
+  /** The parsed link for this target. */
+  target: DownloadableLink;
+  /** Optional description/project name for this group of links. */
+  project?: string;
+  /** Index within the multi-target entry. */
+  index: number;
+}
+
+/** Result can contain multiple downloadable targets grouped by projects. */
+export type ParseResult =
+  | {
+      kind: "multi";
+      engine: "multi";
+      /** Multiple download entries, each potentially with one or more links. */
+      entries: MultiTargetEntry[];
+    }
+  | DownloadableLink;
 
 export function isDownloadable(link: ParsedLink): link is DownloadableLink {
   return link.kind !== "invalid" && link.kind !== "unsupported";
@@ -102,6 +154,14 @@ const MEDIA_HOSTS = [
   "dai.ly",
   "soundcloud.com",
   "drive.google.com",
+];
+/** Public host pages with dedicated direct-link resolvers. */
+const HOST_RESOLVERS = [
+  "gofile.io",
+  "mediafire.com",
+  "1fichier.com",
+  "pixeldrain.com",
+  "sourceforge.net",
 ];
 const WEB_SCHEMES = new Set(["http", "https", "ftp", "sftp"]);
 
@@ -207,6 +267,14 @@ function parseWebUrl(raw: string, text: string, scheme: string): ParsedLink {
     return { kind: "mega", engine: "mega", raw, url: url.href };
   }
 
+  if (scheme === "http" || scheme === "https") {
+    const hostname = url.hostname.toLowerCase().replace(/^www\./, "");
+    const host = HOST_RESOLVERS.find(
+      (domain) => hostname === domain || hostname.endsWith(`.${domain}`),
+    );
+    if (host) return { kind: "host", engine: "host", raw, url: url.href, host };
+  }
+
   if (
     (scheme === "http" || scheme === "https") &&
     ["dropbox.com", "www.dropbox.com"].includes(url.hostname) &&
@@ -244,20 +312,74 @@ function parseWebUrl(raw: string, text: string, scheme: string): ParsedLink {
   };
 }
 
+/** Split a serialized multi-part target into its non-empty lines. */
+export function splitTargetLines(input: string): string[] {
+  return input
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+/** Group whitespace/newline-separated links only when the whole text is not already one link. */
+export function normalizeTargetInput(input: string): string {
+  const trimmed = input.trim();
+  const direct = parseLink(trimmed);
+  if (isDownloadable(direct)) return trimmed;
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  if (tokens.length > 1) {
+    const bundle = parseLink(tokens.join("\n"));
+    if (isDownloadable(bundle)) return tokens.join("\n");
+  }
+  return trimmed;
+}
+
+/** Whether a link should use the torrent destination and torrent-specific settings. */
+export function usesTorrentDirectory(link: DownloadableLink): boolean {
+  if (link.kind === "magnet" || link.kind === "torrent") return true;
+  if (link.kind === "bundle")
+    return link.parts.some((part) => usesTorrentDirectory(part));
+  return false;
+}
+
+/** Whether any underlying engine is aria2, including host resolvers that delegate to it. */
+export function usesAria2(link: DownloadableLink): boolean {
+  if (link.kind === "bundle") return link.parts.some((part) => usesAria2(part));
+  return link.engine === "aria2" || link.engine === "host";
+}
+
 /**
  * Clasifica la entrada del usuario.
  *
  * Reglas, por orden:
- *  1. `magnet:` → magnet (se valida el info hash).
- *  2. `mega://` → MEGA.
- *  3. `http(s)`, `ftp`, `sftp` → URL; si el host es de MEGA → MEGA; si http(s)
- *     apunta a un `.torrent` → torrent remoto.
- *  4. Cualquier otro esquema (de 2+ letras) → no soportado.
- *  5. Sin esquema y acabado en `.torrent` → fichero torrent local.
- *  6. Cualquier otra cosa → inválido.
+ *  1. Varias líneas no vacías → bundle (cada línea se valida por separado).
+ *  2. `magnet:` → magnet (se valida el info hash).
+ *  3. `mega://` → MEGA.
+ *  4. `http(s)`, `ftp`, `sftp` → URL; si el host es de MEGA → MEGA; si es un
+ *     host público conocido → resolvedor de host; si http(s) apunta a un
+ *     `.torrent` → torrent remoto.
+ *  5. Cualquier otro esquema (de 2+ letras) → no soportado.
+ *  6. Sin esquema y acabado en `.torrent` → fichero torrent local.
+ *  7. Cualquier otra cosa → inválido.
  */
 export function parseLink(input: string): ParsedLink {
   const raw = input;
+  const lines = splitTargetLines(input);
+  if (lines.length > 1) {
+    const parts: DownloadableLink[] = [];
+    for (const [index, line] of lines.entries()) {
+      const parsed = parseLink(line);
+      if (!isDownloadable(parsed))
+        return invalid(raw, `Link ${index + 1}: ${parsed.reason}`);
+      if (parsed.kind === "bundle")
+        return invalid(
+          raw,
+          `Link ${index + 1}: Nested multi-part links are not supported.`,
+        );
+      parts.push(parsed);
+    }
+    return { kind: "bundle", engine: "multi", raw, parts };
+  }
+
   const text = clean(input);
   if (text === "") return invalid(raw, "Enter a download link.");
 

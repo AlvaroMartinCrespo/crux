@@ -3,7 +3,12 @@ import { Command } from "commander";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { basename, dirname, join } from "node:path";
-import { extractArchive, listArchive, mountIso } from "../archive/index.js";
+import {
+  extractArchive,
+  listArchive,
+  mountIso,
+  primaryArchive,
+} from "../archive/index.js";
 import { loadConfig, updateConfig } from "../config/index.js";
 import {
   daemonStatus,
@@ -12,8 +17,9 @@ import {
   stopDaemon,
 } from "../daemon/client.js";
 import type { DaemonMethod, DaemonParams } from "../daemon/protocol.js";
-import type { DownloadRecord } from "../storage/repositories/downloads.js";
+import type { DownloadRecord } from "../interfaces.js";
 import { plainList, text } from "../tui/format.js";
+import { normalizeTargetInput } from "../utils/link-parser.js";
 import { doctor } from "./doctor.js";
 import { download } from "./download.js";
 
@@ -73,11 +79,13 @@ async function mutate(
 const program = new Command();
 program
   .name("crux")
-  .description("One terminal for files, torrents, MEGA and video downloads.")
+  .description(
+    "One terminal for files, torrents, public file hosts, MEGA and video downloads.",
+  )
   .version("0.0.1", "-v, --version")
   .argument(
-    "[target]",
-    "URL, video page, public MEGA share, magnet or .torrent file",
+    "[targets...]",
+    "one or more URLs, video pages, public MEGA shares, magnets or .torrent files; multiple targets become one multi-part download",
   )
   .option("-o, --output <dir>", "destination folder")
   .option(
@@ -87,10 +95,28 @@ program
   .option("--json", "print one JSON snapshot, without opening the dashboard")
   .option("-b, --background", "add the download and return immediately")
   .option("--video", "use yt-dlp for any supported video or cloud site")
+  .addHelpText(
+    "after",
+    [
+      "",
+      "Examples:",
+      '  crux "https://example.com/file.zip"',
+      '  crux "https://host/a.part1.rar" "https://host/a.part2.rar" "https://host/a.part3.rar"',
+      '  crux "magnet:?xt=urn:btih:..." -o ./downloads --plain',
+      '  crux "https://gofile.io/d/CONTENT_ID"',
+      '  crux "https://1fichier.com/?FILE_ID"',
+      '  crux "https://www.mediafire.com/file/.../file.zip/file"',
+      '  crux "https://pixeldrain.com/u/FILE_ID"',
+      "  crux doctor",
+      "",
+      "Multiple links are saved as one download entry and auto-extracted together when possible.",
+      "Use --plain or --json for screen readers and scripts.",
+    ].join("\n"),
+  )
   .action(
     safe(
       async (
-        target: string | undefined,
+        targetArgs: string[] | undefined,
         options: {
           output?: string;
           plain?: boolean;
@@ -99,6 +125,12 @@ program
           video?: boolean;
         },
       ) => {
+        const targets = (targetArgs ?? []).filter((item) => item.trim() !== "");
+        const target = !targets.length
+          ? undefined
+          : targets.length === 1
+            ? normalizeTargetInput(targets[0]!)
+            : targets.map((item) => item.trim()).join("\n");
         await download(
           target,
           options.output ? resolve(options.output) : undefined,
@@ -303,7 +335,7 @@ archive
 archive
   .command("extract <file>")
   .description(
-    "extract without overwriting existing files (20 GiB expanded limit)",
+    "extract without overwriting existing files (20 GiB expanded limit); accepts any part of a split archive",
   )
   .option(
     "-o, --output <dir>",
@@ -317,19 +349,20 @@ archive
         file: string,
         options: { output?: string; here?: boolean; file?: string[] },
       ) => {
+        const primary = await primaryArchive(resolve(file));
         const output = resolve(
           options.output ??
             program.opts().output ??
             (options.here
-              ? dirname(file)
-              : join(dirname(file), `${basename(file)}.extracted`)),
+              ? dirname(primary)
+              : join(dirname(primary), `${basename(primary)}.extracted`)),
         );
         const controller = new AbortController();
         const cancel = (): void => controller.abort();
         process.once("SIGINT", cancel);
         process.once("SIGTERM", cancel);
         try {
-          const files = await extractArchive(file, output, {
+          const files = await extractArchive(primary, output, {
             files: options.file,
             signal: controller.signal,
           });

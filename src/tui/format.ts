@@ -1,7 +1,11 @@
 import { stripVTControlCharacters } from "node:util";
-import type { DownloadRecord } from "../storage/repositories/downloads.js";
+import type { DownloadRecord } from "../interfaces.js";
 import { fileNameFrom } from "../utils/filename.js";
-import { parseLink } from "../utils/link-parser.js";
+import {
+  parseLink,
+  splitTargetLines,
+  type DownloadableLink,
+} from "../utils/link-parser.js";
 
 /** Remove terminal escape sequences and control characters from untrusted labels. */
 export function text(value: string): string {
@@ -47,14 +51,42 @@ export function progressBar(value: number, width = 16): string {
   return `[${"#".repeat(filled)}${"-".repeat(width - filled)}]`;
 }
 
-/** Prefer engine filenames, then the magnet title or URL filename. */
+/** Derive a readable label from one parsed link without touching the network. */
+function linkName(link: DownloadableLink): string {
+  if (link.kind === "magnet")
+    return link.displayName ?? `Magnet ${link.infoHash.slice(0, 12)}`;
+  if (link.kind === "torrent") {
+    const name =
+      link.source === "file"
+        ? link.location.split(/[/\\]/).pop()
+        : (() => {
+            try {
+              return new URL(link.location).pathname.split("/").pop();
+            } catch {
+              return undefined;
+            }
+          })();
+    return name || "Torrent";
+  }
+  if (link.kind === "bundle")
+    return link.parts[0]
+      ? `${link.parts.length} parts: ${linkName(link.parts[0])}`
+      : "Multi-part download";
+  if (link.kind === "host")
+    return fileNameFrom(link.url) ?? `File host (${link.host})`;
+  return fileNameFrom(link.url) ?? link.url;
+}
+
+/** Prefer engine filenames, then the magnet title, bundle summary or URL filename. */
 export function downloadName(record: DownloadRecord): string {
   const path = record.files[0]?.path;
   if (path) return text(path.split(/[/\\]/).pop() || path);
   const link = parseLink(record.target);
-  if (link.kind === "magnet")
-    return text(link.displayName ?? `Magnet ${link.infoHash.slice(0, 12)}`);
-  return text(fileNameFrom(record.target) ?? record.target);
+  if (link.kind === "invalid" || link.kind === "unsupported") {
+    const first = splitTargetLines(record.target)[0] ?? record.target;
+    return text(fileNameFrom(first) ?? first);
+  }
+  return text(linkName(link));
 }
 
 /** Human-readable time remaining; unknown sizes and stopped transfers have no ETA. */

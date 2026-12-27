@@ -4,10 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  archiveRoots,
   detectArchive,
   extractArchive,
   listArchive,
+  multipartPartInfo,
   parseArchiveListing,
+  primaryArchive,
   safeArchivePath,
 } from "../src/archive/index.js";
 import {
@@ -25,6 +28,67 @@ const sevenzip = ["7zz", "7z", "7za"].find(
 afterEach(async () => {
   for (const dir of dirs) await rm(dir, { recursive: true, force: true });
   dirs.length = 0;
+});
+
+describe("multi-part archive helpers", () => {
+  it("identifies RAR parts, numeric splits and old rar/zip volumes", () => {
+    expect(multipartPartInfo(join("dl", "movie.part2.rar"))).toEqual({
+      key: join("dl", "movie.rar").toLowerCase(),
+      primary: join("dl", "movie.part1.rar"),
+      isPrimary: false,
+    });
+    expect(multipartPartInfo(join("dl", "movie.part01.rar"))).toMatchObject({
+      primary: join("dl", "movie.part01.rar"),
+      isPrimary: true,
+    });
+    expect(multipartPartInfo(join("dl", "backup.7z.002"))).toEqual({
+      key: join("dl", "backup.7z").toLowerCase(),
+      primary: join("dl", "backup.7z.001"),
+      isPrimary: false,
+    });
+    expect(multipartPartInfo(join("dl", "old.r00"))).toEqual({
+      key: join("dl", "old.rar").toLowerCase(),
+      primary: join("dl", "old.rar"),
+      isPrimary: false,
+    });
+    expect(multipartPartInfo(join("dl", "old.z01"))).toEqual({
+      key: join("dl", "old.zip").toLowerCase(),
+      primary: join("dl", "old.zip"),
+      isPrimary: false,
+    });
+    expect(multipartPartInfo(join("dl", "plain.zip"))).toBeUndefined();
+  });
+
+  it("picks one primary extraction root per archive group", () => {
+    const files = [
+      join("dl", "movie.part2.rar"),
+      join("dl", "movie.part1.rar"),
+      join("dl", "backup.7z.002"),
+      join("dl", "backup.7z.001"),
+      join("dl", "plain.zip"),
+      join("dl", "old.r00"),
+      join("dl", "old.rar"),
+    ];
+    expect(archiveRoots(files)).toEqual([
+      join("dl", "movie.part1.rar"),
+      join("dl", "backup.7z.001"),
+      join("dl", "plain.zip"),
+      join("dl", "old.rar"),
+    ]);
+  });
+
+  it("follows a secondary part to the primary archive only when present", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "crux-multipart-"));
+    dirs.push(dir);
+    const first = join(dir, "movie.part1.rar");
+    const second = join(dir, "movie.part2.rar");
+    await writeFile(first, "part one");
+    await writeFile(second, "part two");
+    expect(await primaryArchive(first)).toBe(first);
+    expect(await primaryArchive(second)).toBe(first);
+    await rm(first);
+    expect(await primaryArchive(second)).toBe(second);
+  });
 });
 
 describe("archive and file safety", () => {

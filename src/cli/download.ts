@@ -3,10 +3,15 @@ import { createElement } from "react";
 import { render } from "ink";
 import { ensureDaemon, request, stopDaemon } from "../daemon/client.js";
 import type { CruxConfig } from "../config/schema.js";
-import type { DownloadRecord } from "../storage/repositories/downloads.js";
+import type { DownloadRecord } from "../interfaces.js";
 import { App } from "../tui/App.js";
 import { percent, plainList } from "../tui/format.js";
-import { isDownloadable, parseLink } from "../utils/link-parser.js";
+import {
+  isDownloadable,
+  normalizeTargetInput,
+  parseLink,
+  splitTargetLines,
+} from "../utils/link-parser.js";
 
 /** Rendering and lifecycle flags shared by the root command. */
 export interface DownloadOptions {
@@ -26,7 +31,11 @@ export async function download(
   output?: string,
   options: DownloadOptions = {},
 ): Promise<void> {
-  if (target && options.video) target = `video:${target}`;
+  if (target) target = normalizeTargetInput(target);
+  if (target && options.video)
+    target = splitTargetLines(target)
+      .map((line) => (line.startsWith("video:") ? line : `video:${line}`))
+      .join("\n");
   if (target) {
     const link = parseLink(target);
     if (!isDownloadable(link)) throw new Error(link.reason);

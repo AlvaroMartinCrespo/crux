@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
 import {
+  access,
   copyFile,
   lstat,
   mkdir,
@@ -36,6 +37,92 @@ export interface ExtractOptions {
   onProgress?: (percent: number) => void;
   /** Maximum declared expanded size; defaults to 20 GiB. */
   maxBytes?: number;
+}
+
+/** Multi-part archive numbering (RAR parts, .001 splits and old .r00/.z01 volumes). */
+export interface MultipartInfo {
+  /** Group key shared by all parts of the same archive. */
+  key: string;
+  /** Expected path of the primary archive member. */
+  primary: string;
+  /** True when the supplied path is the first/primary member. */
+  isPrimary: boolean;
+}
+
+/** Identify a numbered part of a multi-part archive without touching the filesystem. */
+export function multipartPartInfo(file: string): MultipartInfo | undefined {
+  const dir = dirname(file);
+  const name = basename(file);
+  let match = /^(.*)\.part(\d+)\.(rar|exe|7z|zip)$/i.exec(name);
+  if (match?.[1] && match[2] && match[3]) {
+    const [, base, digits, extension] = match;
+    return {
+      key: join(dir, `${base}.${extension}`).toLowerCase(),
+      primary: join(
+        dir,
+        `${base}.part${"1".padStart(digits.length, "0")}.${extension}`,
+      ),
+      isPrimary: Number(digits) === 1,
+    };
+  }
+  match = /^(.*)\.(\d{3,})$/.exec(name);
+  if (match?.[1] && match[2]) {
+    const [, base, digits] = match;
+    return {
+      key: join(dir, base).toLowerCase(),
+      primary: join(dir, `${base}.${"1".padStart(digits.length, "0")}`),
+      isPrimary: Number(digits) === 1,
+    };
+  }
+  match = /^(.*)\.r(\d{2})$/i.exec(name);
+  if (match?.[1]) {
+    const base = match[1];
+    return {
+      key: join(dir, `${base}.rar`).toLowerCase(),
+      primary: join(dir, `${base}.rar`),
+      isPrimary: false,
+    };
+  }
+  match = /^(.*)\.z(\d{2})$/i.exec(name);
+  if (match?.[1]) {
+    const base = match[1];
+    return {
+      key: join(dir, `${base}.zip`).toLowerCase(),
+      primary: join(dir, `${base}.zip`),
+      isPrimary: false,
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Pick one extraction root per archive group from completed files.
+ * Secondary volumes are ignored so 7-Zip reads the whole multi-part set once.
+ */
+export function archiveRoots(files: string[]): string[] {
+  const groups = new Map<string, { root?: string; fallback: string }>();
+  for (const file of files) {
+    const info = multipartPartInfo(file);
+    const key = info?.key ?? file.toLowerCase();
+    const group = groups.get(key) ?? { fallback: file };
+    if (info?.isPrimary || !info) group.root = file;
+    groups.set(key, group);
+  }
+  return [...groups.values()]
+    .map((group) => group.root)
+    .filter((root): root is string => Boolean(root));
+}
+
+/** Follow a secondary volume name to its primary archive when that file exists. */
+export async function primaryArchive(file: string): Promise<string> {
+  const info = multipartPartInfo(file);
+  if (!info || info.isPrimary) return file;
+  try {
+    await access(info.primary);
+    return info.primary;
+  } catch {
+    return file;
+  }
 }
 
 /** Identify common formats without reading the whole archive into memory. */
@@ -225,10 +312,11 @@ export async function listArchive(
   options: ExtractOptions = {},
 ): Promise<ArchiveEntry[]> {
   const executable = await sevenZip();
+  const archive = await primaryArchive(resolve(file));
   return parseArchiveListing(
     await run(
       executable,
-      ["l", "-slt", "-ba", "-sccUTF-8", "-p-", "--", resolve(file)],
+      ["l", "-slt", "-ba", "-sccUTF-8", "-p-", "--", archive],
       options,
     ),
     options.maxBytes,
@@ -241,7 +329,7 @@ export async function extractArchive(
   destination: string,
   options: ExtractOptions = {},
 ): Promise<string[]> {
-  const archive = resolve(file);
+  const archive = await primaryArchive(resolve(file));
   const output = resolve(destination);
   await mkdir(output, { recursive: true });
   const stage = await mkdtemp(join(dirname(output), ".crux-extract-"));

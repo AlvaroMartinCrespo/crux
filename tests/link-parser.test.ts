@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { isDownloadable, parseLink } from "../src/utils/link-parser.js";
+import {
+  isDownloadable,
+  normalizeTargetInput,
+  parseLink,
+  splitTargetLines,
+  usesAria2,
+  usesTorrentDirectory,
+  type DownloadableLink,
+} from "../src/utils/link-parser.js";
 
 const HEX = "0123456789abcdef0123456789abcdef01234567";
 const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -225,6 +233,92 @@ describe("parseLink: video pages", () => {
       "https",
     );
     expect(parseLink("https://notyoutube.com/video").kind).toBe("https");
+  });
+});
+
+describe("parseLink: public file hosts", () => {
+  it.each([
+    ["https://gofile.io/d/AbCd12", "gofile.io"],
+    ["https://www.gofile.io/d/AbCd12", "gofile.io"],
+    ["https://1fichier.com/?abc123", "1fichier.com"],
+    ["https://www.mediafire.com/file/abc/name.zip/file", "mediafire.com"],
+    ["https://pixeldrain.com/u/AbCd12", "pixeldrain.com"],
+    [
+      "https://sourceforge.net/projects/x/files/y.zip/download",
+      "sourceforge.net",
+    ],
+  ])("routes %s to the host resolver", (url, host) => {
+    expect(parseLink(url)).toMatchObject({
+      kind: "host",
+      engine: "host",
+      url,
+      host,
+    });
+  });
+
+  it("does not route lookalike host domains or FTP", () => {
+    expect(parseLink("https://gofile.io.evil.test/d/x").kind).toBe("https");
+    expect(parseLink("https://notmediafire.com/file/x").kind).toBe("https");
+    expect(parseLink("ftp://gofile.io/d/x").kind).toBe("ftp");
+  });
+});
+
+describe("parseLink: multi-part bundles", () => {
+  it("groups newline-separated links into one bundle", () => {
+    const target =
+      "https://host.test/archive.part1.rar\nhttps://host.test/archive.part2.rar\n";
+    expect(parseLink(target)).toMatchObject({
+      kind: "bundle",
+      engine: "multi",
+      parts: [
+        { kind: "https", url: "https://host.test/archive.part1.rar" },
+        { kind: "https", url: "https://host.test/archive.part2.rar" },
+      ],
+    });
+  });
+
+  it("supports mixed engines in one bundle", () => {
+    const link = parseLink(
+      [
+        "https://mega.nz/file/example#key",
+        "https://gofile.io/d/abc",
+        "magnet:?xt=urn:btih:" + HEX,
+      ].join("\n"),
+    );
+    expect(link).toMatchObject({
+      kind: "bundle",
+      parts: [{ engine: "mega" }, { engine: "host" }, { engine: "aria2" }],
+    });
+    expect(link.kind === "bundle" && usesTorrentDirectory(link)).toBe(true);
+    expect(link.kind === "bundle" && usesAria2(link)).toBe(true);
+    expect(
+      parseLink("https://mega.nz/file/example#key") as DownloadableLink,
+    ).toMatchObject({ engine: "mega" });
+    expect(
+      usesAria2(
+        parseLink("https://mega.nz/file/example#key") as DownloadableLink,
+      ),
+    ).toBe(false);
+    expect(
+      usesAria2(parseLink("https://gofile.io/d/abc") as DownloadableLink),
+    ).toBe(true);
+  });
+
+  it("reports the invalid part number and rejects nesting", () => {
+    expect(parseLink("https://host.test/a.zip\nhola").kind).toBe("invalid");
+    expect(parseLink("https://host.test/a.zip\nhola")).toMatchObject({
+      reason: expect.stringContaining("Link 2:"),
+    });
+  });
+
+  it("normalizes whitespace-separated links only when the text is not one link", () => {
+    expect(
+      normalizeTargetInput(
+        "https://host.test/a.part1.rar https://host.test/a.part2.rar",
+      ),
+    ).toBe("https://host.test/a.part1.rar\nhttps://host.test/a.part2.rar");
+    expect(normalizeTargetInput("My File.torrent")).toBe("My File.torrent");
+    expect(splitTargetLines("\n a \r\n\r\nb \n")).toEqual(["a", "b"]);
   });
 });
 
