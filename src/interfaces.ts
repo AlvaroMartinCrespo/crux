@@ -39,3 +39,18 @@ export interface DownloadRecord {
 
 /** Alias de compatibilidad para registros de archivos de descarga. */
 export type DownloadFileRecord = DownloadRecord;
+
+/** Live archive extraction progress for one daemon download record. */
+export interface ExtractionSnapshot {
+  /** Download record ID whose archives are being extracted. */
+  id: number;
+  state: "running" | "completed" | "failed";
+  /** Combined percentage across all archives in the record. */
+  percent: number;
+  /** Archive currently being extracted, or the last one processed. */
+  archive: string;
+  /** Destination `.extracted` folder for the current archive. */
+  output: string;
+  /** Last extraction error without changing the download state. */
+  error?: string;
+}

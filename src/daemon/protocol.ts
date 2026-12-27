@@ -18,6 +18,8 @@ export const requestSchema = z.object({
     "priority",
     "move",
     "configure",
+    "extract",
+    "extractions",
     "settings",
     "save-settings",
     "stop",

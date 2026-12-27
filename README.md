@@ -103,7 +103,7 @@ The dashboard provides state filters, ASCII progress bars, speeds, details, torr
 | Escape             | Return, cancel a dialog or abort interactive extraction |
 | Q / Ctrl+C         | Close the dashboard                                     |
 
-Deletion requires confirmation. Removing history keeps files. Cancelling keeps partial files unless file deletion is explicitly selected. File deletion only targets paths reported by the engine; it never recursively deletes the destination folder or follows symlinks.
+Deletion requires confirmation. Removing history keeps files. Cancelling keeps partial files unless file deletion is explicitly selected. The dashboard's **Delete** menu can delete only the downloaded files while keeping extracted folders intact. File deletion only targets paths reported by the engine; it never recursively deletes the destination folder or follows symlinks.
 
 ### Screen Readers and Scripts
 
@@ -159,7 +159,7 @@ crux daemon restart
 
 Settings include default and torrent folders, shared concurrency, aria2 connections and speed limits, close behavior, history, automatic extraction and desktop notifications. Engine and queue changes require a daemon restart. Desktop notifications depend on a graphical user session and OS notification support; they may be unavailable on headless systems.
 
-The default close behavior is `keepDownloading`. Select `stopDownloads` to stop the daemon when leaving the dashboard or a followed plain download. Automatic extraction is on by default and writes to a separate `.extracted` folder without overwriting existing files. Each completed archive is extracted as soon as its own files are complete without waiting for unrelated downloads in the same batch; split archives wait only until all their volumes are complete. Extraction errors are logged without changing the download to failed.
+The default close behavior is `keepDownloading`. Select `stopDownloads` to stop the daemon when leaving the dashboard or a followed plain download. Automatic extraction is on by default and writes to a separate `.extracted` folder without overwriting existing files. Each completed archive is extracted as soon as its own files are complete without waiting for unrelated downloads in the same batch; split archives wait only until all their volumes are complete. The dashboard shows a live extraction progress bar and percentage, and Actions includes **Extract / descomprimir archive(s)** to run extraction manually. Extraction errors are logged without changing the download to failed.
 
 Configuration and history live in:
 
@@ -182,9 +182,9 @@ crux archive extract ./archive.zip -o ./unpacked --file docs/readme.txt
 crux archive mount ./image.iso
 ```
 
-The archive actions are also available from the dashboard. Listing and extraction use system 7-Zip (`7zz`, `7z` or `7za`); recognized formats include ZIP, RAR, 7z, TAR, GZIP, BZIP2, XZ and ISO. Compressed TAR archives may require extracting the compression layer and then the TAR. Read-only ISO mounting currently uses macOS `hdiutil`; other platforms can extract ISO contents.
+The archive actions are also available from the dashboard. Listing and extraction use system 7-Zip (`7zz`, `7z` or `7za`), also checking standard installation folders such as `C:\Program Files\7-Zip` on Windows and `/opt/homebrew/bin` or `/usr/bin` on macOS/Linux when 7-Zip is not on `PATH`. Recognized formats include ZIP, RAR, 7z, TAR, GZIP, BZIP2, XZ and ISO. Compressed TAR archives may require extracting the compression layer and then the TAR. Read-only ISO mounting currently uses macOS `hdiutil`; other platforms can extract ISO contents.
 
-Extraction validates member names, rejects links and special files, uses private staging, checks actual output, and copies files exclusively. It refuses overwrites, nonportable paths, more than 100,000 listed members or more than 20 GiB of declared expanded data. Keep 7-Zip up to date; these checks are not a replacement for an OS sandbox when handling hostile archives.
+Extraction validates member names, rejects links and special files, uses private staging, checks actual output, and copies files exclusively. It refuses overwrites, nonportable paths, more than 100,000 listed members or declared expanded data beyond the safe limit: at least 20 GiB, up to four times the packed archive size and capped at 256 GiB. Keep 7-Zip up to date; these checks are not a replacement for an OS sandbox when handling hostile archives.
 
 ## Current Limits
 

@@ -1,16 +1,15 @@
 import { spawn } from "node:child_process";
-import { constants } from "node:fs";
 import {
   access,
-  copyFile,
   lstat,
   mkdir,
   mkdtemp,
   open,
   readdir,
   rm,
+  stat,
 } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import type { DownloadFile } from "../engines/types.js";
 import { assertSafeDestination, containedPath } from "../utils/files.js";
 
@@ -36,9 +35,14 @@ export interface ExtractOptions {
   signal?: AbortSignal;
   /** Receive extraction percentages from 7-Zip. */
   onProgress?: (percent: number) => void;
-  /** Maximum declared expanded size; defaults to 20 GiB. */
+  /** Maximum declared expanded size; defaults to 20 GiB or 4x packed size. */
   maxBytes?: number;
 }
+
+/** Minimum expanded size accepted without an explicit limit. */
+const DEFAULT_MAX_EXPANDED_BYTES = 20 * 1024 ** 3;
+/** Absolute cap for the automatic expansion limit. */
+const MAX_EXPANDED_BYTES = 256 * 1024 ** 3;
 
 /** Multi-part archive numbering (RAR parts, .001 splits and old .r00/.z01 volumes). */
 export interface MultipartInfo {
@@ -233,7 +237,7 @@ export function safeArchivePath(value: string): string {
 /** Parse 7-Zip's technical listing, rejecting links and conflicting portable paths. */
 export function parseArchiveListing(
   output: string,
-  maxBytes = 20 * 1024 ** 3,
+  maxBytes = DEFAULT_MAX_EXPANDED_BYTES,
 ): ArchiveEntry[] {
   const entries: ArchiveEntry[] = [];
   const paths = new Set<string>();
@@ -255,7 +259,12 @@ export function parseArchiveListing(
     const path = fields.get("Path");
     if (!path) continue;
     if (
-      [...fields.keys()].some((key) => /link|reparse/i.test(key)) ||
+      [...fields.entries()].some(
+        ([key, value]) =>
+          /link|reparse/i.test(key) &&
+          value.trim() !== "" &&
+          value.trim() !== "-",
+      ) ||
       /\b[lbcps][rwxstST-]{9}\b/.test(
         `${fields.get("Attributes") ?? ""} ${fields.get("Mode") ?? ""}`,
       )
@@ -330,18 +339,96 @@ function run(
   });
 }
 
+/** Candidate executables including standard install folders outside PATH. */
+function sevenZipCandidates(): string[] {
+  const candidates = ["7zz", "7z", "7za"];
+  if (process.platform === "win32") {
+    const roots = [
+      process.env.ProgramFiles,
+      process.env["ProgramFiles(x86)"],
+      process.env.LOCALAPPDATA
+        ? join(process.env.LOCALAPPDATA, "Programs")
+        : undefined,
+      "C:\\Program Files",
+      "C:\\Program Files (x86)",
+    ];
+    for (const root of roots)
+      if (root) candidates.push(join(root, "7-Zip", "7z.exe"));
+  } else {
+    candidates.push(
+      "/opt/homebrew/bin/7zz",
+      "/usr/local/bin/7zz",
+      "/usr/bin/7zz",
+      "/opt/homebrew/bin/7z",
+      "/usr/local/bin/7z",
+      "/usr/bin/7z",
+      "/usr/local/bin/7za",
+      "/usr/bin/7za",
+      "/snap/bin/7z",
+    );
+  }
+  return [...new Set(candidates)];
+}
+
+let sevenZipPromise: Promise<string> | undefined;
+
 /** Locate a current system 7-Zip executable on macOS, Linux or Windows. */
-async function sevenZip(): Promise<string> {
-  for (const executable of ["7zz", "7z", "7za"]) {
+export function sevenZipExecutable(): Promise<string> {
+  sevenZipPromise ??= (async () => {
+    for (const executable of sevenZipCandidates()) {
+      try {
+        await run(executable, ["i"]);
+        return executable;
+      } catch {
+        /* Continue to the platform's next executable name or install path. */
+      }
+    }
+    throw new Error(
+      "7-Zip was not found. Run crux doctor for installation instructions and install 7-Zip in its standard folder or add 7zz/7z to PATH.",
+    );
+  })().catch((error: unknown) => {
+    sevenZipPromise = undefined;
+    throw error;
+  });
+  return sevenZipPromise;
+}
+
+/** Sum packed bytes for the archive or all volumes of a split archive. */
+async function packedArchiveBytes(primary: string): Promise<number> {
+  const dir = dirname(primary);
+  const key =
+    multipartPartInfo(primary)?.key ?? resolve(primary).toLowerCase();
+  let total = 0;
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch {
+    return 0;
+  }
+  for (const name of names) {
+    const candidate = join(dir, name);
+    const candidateKey =
+      multipartPartInfo(candidate)?.key ?? resolve(candidate).toLowerCase();
+    if (candidateKey !== key) continue;
     try {
-      await run(executable, ["i"]);
-      return executable;
+      const info = await stat(candidate);
+      if (info.isFile()) total += info.size;
     } catch {
-      /* Continue to the platform's next executable name. */
+      /* Ignore entries that disappear while scanning the folder. */
     }
   }
-  throw new Error(
-    "7-Zip was not found. Run crux doctor for installation instructions and add 7zz or 7z to PATH.",
+  return total;
+}
+
+/**
+ * Allow at least 20 GiB of expanded data and up to four times the packed size
+ * for large games or disk images, capped to keep hostile archives bounded.
+ */
+async function defaultMaxBytes(primary: string): Promise<number> {
+  const packed = await packedArchiveBytes(primary);
+  return Math.min(
+    MAX_EXPANDED_BYTES,
+    Math.max(DEFAULT_MAX_EXPANDED_BYTES, packed * 4),
   );
 }
 
@@ -350,16 +437,65 @@ export async function listArchive(
   file: string,
   options: ExtractOptions = {},
 ): Promise<ArchiveEntry[]> {
-  const executable = await sevenZip();
+  const executable = await sevenZipExecutable();
   const archive = await primaryArchive(resolve(file));
+  const maxBytes = options.maxBytes ?? (await defaultMaxBytes(archive));
   return parseArchiveListing(
     await run(
       executable,
       ["l", "-slt", "-ba", "-sccUTF-8", "-p-", "--", archive],
-      options,
+      { signal: options.signal },
     ),
-    options.maxBytes,
+    maxBytes,
   );
+}
+
+/** Copy one file in chunks so large archives report progress while installing. */
+async function copyFileExclusive(
+  source: string,
+  target: string,
+  signal: AbortSignal | undefined,
+  onBytes: (bytes: number) => void,
+): Promise<void> {
+  const input = await open(source, "r");
+  let output;
+  try {
+    output = await open(target, "wx");
+    const buffer = Buffer.allocUnsafe(4 * 1024 * 1024);
+    let readPosition = 0;
+    let writePosition = 0;
+    for (;;) {
+      signal?.throwIfAborted();
+      const { bytesRead } = await input.read(
+        buffer,
+        0,
+        buffer.length,
+        readPosition,
+      );
+      if (!bytesRead) break;
+      readPosition += bytesRead;
+      let written = 0;
+      while (written < bytesRead) {
+        const result = await output.write(
+          buffer,
+          written,
+          bytesRead - written,
+          writePosition,
+        );
+        written += result.bytesWritten;
+        writePosition += result.bytesWritten;
+      }
+      onBytes(bytesRead);
+    }
+  } catch (error) {
+    await output?.close().catch(() => undefined);
+    output = undefined;
+    await rm(target, { force: true });
+    throw error;
+  } finally {
+    await input.close();
+    await output?.close().catch(() => undefined);
+  }
 }
 
 /** Extract to private staging, verify actual files, then copy exclusively into the destination. */
@@ -370,12 +506,16 @@ export async function extractArchive(
 ): Promise<string[]> {
   const archive = await primaryArchive(resolve(file));
   const output = resolve(destination);
-  await mkdir(output, { recursive: true });
+  const expandedLimit = options.maxBytes ?? (await defaultMaxBytes(archive));
   const stage = await mkdtemp(join(dirname(output), ".crux-extract-"));
   const copied: string[] = [];
+  let outputCreated = false;
   try {
-    const executable = await sevenZip();
-    const entries = await listArchive(archive, options);
+    const executable = await sevenZipExecutable();
+    const entries = await listArchive(archive, {
+      signal: options.signal,
+      maxBytes: expandedLimit,
+    });
     const selected = options.files?.map(safeArchivePath);
     if (
       selected?.some(
@@ -400,10 +540,14 @@ export async function extractArchive(
         archive,
         ...(selected ?? []),
       ],
-      options,
+      {
+        signal: options.signal,
+        onProgress: (value) =>
+          options.onProgress?.(Math.min(90, Math.floor(value * 0.9))),
+      },
     );
     let expanded = 0;
-    const extracted: string[] = [];
+    const extracted: { path: string; size: number }[] = [];
     /** Inspect actual output to catch links or special files not disclosed by archive metadata. */
     async function inspect(dir: string): Promise<void> {
       for (const name of await readdir(dir)) {
@@ -421,19 +565,34 @@ export async function extractArchive(
         if (info.isDirectory()) await inspect(path);
         else {
           expanded += info.size;
-          if (expanded > (options.maxBytes ?? 20 * 1024 ** 3))
+          if (expanded > expandedLimit)
             throw new Error(
               "Expanded archive exceeds the safe extraction limit.",
             );
-          extracted.push(path);
+          extracted.push({ path, size: info.size });
         }
       }
     }
     await inspect(stage);
-    const { relative } = await import("node:path");
-    for (const path of extracted) {
+    const targets: { source: string; target: string }[] = [];
+    for (const item of extracted) {
       options.signal?.throwIfAborted();
-      const target = join(output, safeArchivePath(relative(stage, path)));
+      const target = join(
+        output,
+        safeArchivePath(relative(stage, item.path)),
+      );
+      targets.push({ source: item.path, target });
+    }
+    // Create the destination only after decompression succeeds so failures leave no empty folder.
+    try {
+      await lstat(output);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      outputCreated = true;
+    }
+    await mkdir(output, { recursive: true });
+    for (const { target } of targets) {
+      options.signal?.throwIfAborted();
       await assertSafeDestination(output, target);
       try {
         await lstat(target);
@@ -442,18 +601,39 @@ export async function extractArchive(
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
     }
-    for (const path of extracted) {
+    const totalBytes = extracted.reduce((sum, item) => sum + item.size, 0);
+    let copiedBytes = 0;
+    let lastReported = -1;
+    const reportCopyProgress = (): void => {
+      const percent =
+        totalBytes > 0
+          ? 90 + Math.floor((copiedBytes / totalBytes) * 10)
+          : 100;
+      if (percent === lastReported) return;
+      lastReported = percent;
+      options.onProgress?.(percent);
+    };
+    for (const { source, target } of targets) {
       options.signal?.throwIfAborted();
-      const target = join(output, safeArchivePath(relative(stage, path)));
       await assertSafeDestination(output, target);
       await mkdir(dirname(target), { recursive: true });
-      await copyFile(path, target, constants.COPYFILE_EXCL);
+      await copyFileExclusive(
+        source,
+        target,
+        options.signal,
+        (bytes) => {
+          copiedBytes += bytes;
+          reportCopyProgress();
+        },
+      );
       copied.push(target);
     }
     options.onProgress?.(100);
     return copied;
   } catch (error) {
     await Promise.all(copied.map((path) => rm(path, { force: true })));
+    if (outputCreated)
+      await rm(output, { recursive: true, force: true }).catch(() => undefined);
     throw error;
   } finally {
     await rm(stage, { recursive: true, force: true });

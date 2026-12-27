@@ -15,7 +15,8 @@ const apps: ReturnType<typeof render>[] = [];
 afterEach(() => {
   for (const app of apps) app.unmount();
   apps.length = 0;
-  vi.mocked(request).mockClear();
+  vi.mocked(request).mockReset();
+  vi.mocked(request).mockImplementation((async () => []) as typeof request);
 });
 
 describe("terminal dashboard", () => {
@@ -62,6 +63,92 @@ describe("terminal dashboard", () => {
           ),
       )
       .toBe(true);
+  });
+  it("shows extraction progress and offers an extract action", async () => {
+    const record = {
+      id: 1,
+      target: "https://example.com/game.part1.rar",
+      dir: "/downloads",
+      state: "completed",
+      totalBytes: 100,
+      completedBytes: 100,
+      error: null,
+      pid: null,
+      bytesPerSecond: 0,
+      files: [
+        {
+          index: 1,
+          path: "/downloads/game.part1.rar",
+          totalBytes: 100,
+          completedBytes: 100,
+          selected: true,
+        },
+      ],
+      connections: 0,
+      seeders: 0,
+      priority: 0,
+    };
+    vi.mocked(request).mockImplementation((async (method: string) => {
+      if (method === "list") return [record];
+      if (method === "extractions")
+        return [
+          {
+            id: 1,
+            state: "running",
+            percent: 42,
+            archive: "/downloads/game.part1.rar",
+            output: "/downloads/game.part1.rar.extracted",
+          },
+        ];
+      return [];
+    }) as typeof request);
+    const app = render(createElement(App));
+    apps.push(app);
+    await expect
+      .poll(() => app.lastFrame())
+      .toContain("EXTRACTING 42%");
+    expect(app.lastFrame()).toContain("[######--------]");
+    app.stdin.write("a");
+    await expect
+      .poll(() => app.lastFrame())
+      .toContain("Extract / descomprimir archive(s)");
+  });
+  it("offers deleting downloaded files while keeping extracted files", async () => {
+    const record = {
+      id: 1,
+      target: "https://example.com/game.part1.rar",
+      dir: "/downloads",
+      state: "completed",
+      totalBytes: 100,
+      completedBytes: 100,
+      error: null,
+      pid: null,
+      bytesPerSecond: 0,
+      files: [
+        {
+          index: 1,
+          path: "/downloads/game.part1.rar",
+          totalBytes: 100,
+          completedBytes: 100,
+          selected: true,
+        },
+      ],
+      connections: 0,
+      seeders: 0,
+      priority: 0,
+    };
+    vi.mocked(request).mockImplementation((async (method: string) => {
+      if (method === "list") return [record];
+      if (method === "extractions") return [];
+      return [];
+    }) as typeof request);
+    const app = render(createElement(App));
+    apps.push(app);
+    await expect.poll(() => app.lastFrame()).toContain("game.part1.rar");
+    app.stdin.write("d");
+    await expect
+      .poll(() => app.lastFrame())
+      .toContain("Delete downloaded files only (keep extracted files)");
   });
   it("provides scrollable help describing multi-part downloads and hosts", async () => {
     const app = render(createElement(App));

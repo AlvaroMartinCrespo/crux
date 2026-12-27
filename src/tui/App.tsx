@@ -12,7 +12,7 @@ import {
 } from "../archive/index.js";
 import type { CruxConfig } from "../config/schema.js";
 import { request, stopDaemon } from "../daemon/client.js";
-import type { DownloadRecord } from "../interfaces.js";
+import type { DownloadRecord, ExtractionSnapshot } from "../interfaces.js";
 import {
   isDownloadable,
   normalizeTargetInput,
@@ -62,10 +62,11 @@ const HELP_LINES = [
   "M adds a multi-part download: enter how many parts, then each part link.",
   "Each completed archive is extracted immediately; split archives wait only for their own parts.",
   "Automatic extraction is on by default and an extraction error never fails the download.",
+  "Completed archives show an extraction progress bar; Actions can extract them again manually.",
   "Torrents and magnets use public trackers, DHT and a stall timeout for stuck peers.",
   "Space pauses or resumes the selected download, including failed transfers.",
-  "A opens actions: details, folder, archive inspection/extraction and more.",
-  "D offers separate history, cancellation and tracked file deletion actions.",
+  "A opens actions: details, folder, Extract / descomprimir, archive inspection and more.",
+  "D offers history, cancellation and deletion of downloaded files while keeping extracted folders.",
   "S edits settings with friendly descriptions; restart the daemon after engine changes.",
   "Arrows scroll lists and detail menus; Escape always returns to the list.",
   "Q closes this panel. Downloads continue unless onClose is stopDownloads.",
@@ -149,6 +150,7 @@ function archiveRootFor(record: DownloadRecord): string | undefined {
 export function App() {
   const { exit } = useApp();
   const [records, setRecords] = useState<DownloadRecord[]>([]);
+  const [extractions, setExtractions] = useState<ExtractionSnapshot[]>([]);
   const [selected, setSelected] = useState(0);
   const [filter, setFilter] = useState(0);
   const [view, setView] = useState("main");
@@ -166,11 +168,15 @@ export function App() {
   const [members, setMembers] = useState<ArchiveEntry[]>([]);
   const [archiveFile, setArchiveFile] = useState("");
   const extraction = useRef<AbortController | null>(null);
+  const announcedExtractionFailures = useRef(new Set<string>());
   const filtered = records.filter(
     (record) => FILTERS[filter] === "all" || record.state === FILTERS[filter],
   );
   const selectedIndex = Math.min(selected, Math.max(0, filtered.length - 1));
   const current = filtered[selectedIndex];
+  const currentExtraction = current
+    ? extractions.find((item) => item.id === current.id)
+    : undefined;
   const visibleRows = Math.max(1, size.height - 13);
   const menuRows = Math.max(1, size.height - 7);
   const offset = Math.max(0, selectedIndex - visibleRows + 1);
@@ -194,8 +200,23 @@ export function App() {
       if (polling) return;
       polling = true;
       try {
-        const result = await request<DownloadRecord[]>("list");
-        if (active) setRecords(result);
+        const [result, activeExtractions] = await Promise.all([
+          request<DownloadRecord[]>("list"),
+          request<ExtractionSnapshot[]>("extractions").catch(
+            () => [] as ExtractionSnapshot[],
+          ),
+        ]);
+        if (active) {
+          setRecords(result);
+          setExtractions(activeExtractions);
+          for (const item of activeExtractions) {
+            if (item.state !== "failed" || !item.error) continue;
+            const failureKey = `${item.id}:${item.error}`;
+            if (announcedExtractionFailures.current.has(failureKey)) continue;
+            announcedExtractionFailures.current.add(failureKey);
+            setMessage(`Extraction failed: ${item.error}`);
+          }
+        }
       } catch (error) {
         if (active)
           setMessage(error instanceof Error ? error.message : String(error));
@@ -264,7 +285,9 @@ export function App() {
         files,
         signal: controller.signal,
         onProgress: (value) =>
-          setMessage(`Extracting ${value}% / Escape Cancel`),
+          setMessage(
+            `Extracting ${progressBar(value, 12)} ${value}% / Escape Cancel`,
+          ),
       });
       setMessage(`Extracted ${result.length} files to ${output}`);
     } finally {
@@ -415,13 +438,14 @@ export function App() {
         },
       },
       {
-        label: "Extract archive(s) to new .extracted folders",
+        label: "Extract / descomprimir archive(s)",
         run: async () => {
           if (record.state !== "completed")
             throw new Error("Choose a completed archive.");
-          const roots = archiveRoots(record.files.map((file) => file.path));
-          if (!roots.length) throw new Error("Choose a completed archive.");
-          for (const root of roots) await extract(root, `${root}.extracted`);
+          if (!record.files.length)
+            throw new Error("Choose a completed archive.");
+          await request("extract", { id: record.id });
+          setMessage("Extraction started.");
         },
       },
       {
@@ -633,7 +657,7 @@ export function App() {
             request("delete-files", { id: current.id, confirmed: true }),
         },
         {
-          label: "Delete completed files",
+          label: "Delete downloaded files only (keep extracted files)",
           run: async () => {
             if (current.state !== "completed")
               throw new Error("Choose a completed download.");
@@ -686,38 +710,64 @@ export function App() {
             )}
             {filtered
               .slice(offset, offset + visibleRows)
-              .map((record, index) => (
-                <Box key={record.id}>
-                  <Text color="cyan">
-                    {offset + index === selectedIndex ? "> " : "  "}
-                  </Text>
-                  <Box width={compact ? Math.max(8, size.width - 25) : 31}>
-                    <Text
-                      wrap="truncate-end"
-                      bold={offset + index === selectedIndex}
-                    >
-                      {downloadName(record)}
+              .map((record, index) => {
+                const activeExtraction = extractions.find(
+                  (item) => item.id === record.id,
+                );
+                const extracting = activeExtraction?.state === "running";
+                const extractionFailed =
+                  activeExtraction?.state === "failed";
+                const extracted = activeExtraction?.state === "completed";
+                const shownPercent = extracting
+                  ? activeExtraction.percent
+                  : percent(record);
+                const rowColor = extracting
+                  ? "yellow"
+                  : extractionFailed
+                    ? "red"
+                    : extracted
+                      ? "green"
+                      : COLORS[record.state];
+                const statusLabel = extracting
+                  ? `EXTRACTING ${shownPercent}%`
+                  : extractionFailed
+                    ? "EXTRACT FAILED"
+                    : extracted
+                      ? "EXTRACTED"
+                      : record.state.toUpperCase();
+                return (
+                  <Box key={record.id}>
+                    <Text color="cyan">
+                      {offset + index === selectedIndex ? "> " : "  "}
                     </Text>
-                  </Box>
-                  {!compact && (
-                    <Box width={24}>
-                      <Text color={COLORS[record.state]}>
-                        {progressBar(percent(record), 14)}{" "}
-                        {String(percent(record)).padStart(3)}%
+                    <Box width={compact ? Math.max(8, size.width - 25) : 31}>
+                      <Text
+                        wrap="truncate-end"
+                        bold={offset + index === selectedIndex}
+                      >
+                        {downloadName(record)}
                       </Text>
                     </Box>
-                  )}
-                  {!compact && (
-                    <Box width={14}>
-                      <Text>{bytes(record.bytesPerSecond)}/s</Text>
-                    </Box>
-                  )}
-                  <Text color={COLORS[record.state]}>
-                    {compact ? `${percent(record)}% ` : ""}
-                    {record.state.toUpperCase()}
-                  </Text>
-                </Box>
-              ))}
+                    {!compact && (
+                      <Box width={24}>
+                        <Text color={rowColor}>
+                          {progressBar(shownPercent, 14)}{" "}
+                          {String(shownPercent).padStart(3)}%
+                        </Text>
+                      </Box>
+                    )}
+                    {!compact && (
+                      <Box width={14}>
+                        <Text>{bytes(record.bytesPerSecond)}/s</Text>
+                      </Box>
+                    )}
+                    <Text color={rowColor}>
+                      {compact && !extracting ? `${percent(record)}% ` : ""}
+                      {statusLabel}
+                    </Text>
+                  </Box>
+                );
+              })}
           </Box>
           <Box
             borderTop
@@ -756,6 +806,24 @@ export function App() {
             {current.state.toUpperCase()} {progressBar(percent(current))}{" "}
             {percent(current)}%
           </Text>
+          {currentExtraction?.state === "running" && (
+            <Text color="yellow" wrap="truncate-end">
+              Extracting {progressBar(currentExtraction.percent)}{" "}
+              {currentExtraction.percent}% {text(currentExtraction.archive)}
+            </Text>
+          )}
+          {currentExtraction?.state === "completed" && (
+            <Text color="green">
+              Extracted {progressBar(currentExtraction.percent)}{" "}
+              {currentExtraction.percent}%
+            </Text>
+          )}
+          {currentExtraction?.state === "failed" && (
+            <Text color="red" wrap="truncate-end">
+              Extraction failed:{" "}
+              {text(currentExtraction.error ?? "unknown error")}
+            </Text>
+          )}
           <Text>
             {bytes(current.completedBytes)} / {bytes(current.totalBytes)} /{" "}
             {bytes(current.bytesPerSecond)}/s / ETA {eta(current)}

@@ -12,7 +12,11 @@ import {
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import notifier from "node-notifier";
-import { detectArchive, extractArchive, readyArchives } from "../archive/index.js";
+import {
+  detectArchive,
+  extractArchive,
+  readyArchives,
+} from "../archive/index.js";
 import {
   getConfigDir,
   loadConfig,
@@ -23,7 +27,7 @@ import {
 import { DownloadManager } from "../core/download-manager.js";
 import { createEngine } from "../engines/index.js";
 import type { DownloadEngine } from "../engines/types.js";
-import type { DownloadRecord } from "../interfaces.js";
+import type { DownloadRecord, ExtractionSnapshot } from "../interfaces.js";
 import { openDatabase } from "../storage/database.js";
 import { DownloadRepository } from "../storage/repositories/downloads.js";
 import { deleteTrackedFile } from "../utils/files.js";
@@ -97,21 +101,156 @@ export async function startServer(
       config.maxConcurrentDownloads,
     );
     manager.restore();
+    type ExtractionTrigger = "auto" | "manual";
+    interface ExtractionTask {
+      key: string;
+      root: string;
+      output: string;
+      percent: number;
+      state: "running" | "completed" | "failed";
+      error?: string;
+    }
+    interface ExtractionJob {
+      id: number;
+      tasks: Map<string, ExtractionTask>;
+      finishedAt?: number;
+    }
     const extractions = new Set<Promise<unknown>>();
     const extractionController = new AbortController();
     const attemptedExtractions = new Map<number, Set<string>>();
+    const extractionJobs = new Map<number, ExtractionJob>();
+    const FINISHED_EXTRACTION_TTL_MS = 8_000;
+    const FAILED_EXTRACTION_TTL_MS = 60_000;
     /** Diagnostics must never change a download's state or throw into polling. */
-    const logExtractionFailure = (id: number, error: unknown): void => {
+    const logExtractionFailure = (
+      id: number,
+      error: unknown,
+      trigger: ExtractionTrigger,
+    ): void => {
       if (extractionController.signal.aborted) return;
       try {
         if (repository.get(id))
           repository.log(
             id,
-            `auto-extract-failed: ${error instanceof Error ? error.message : String(error)}`,
+            `${trigger === "auto" ? "auto-extract-failed" : "extract-failed"}: ${error instanceof Error ? error.message : String(error)}`,
           );
       } catch {
         /* The download itself is still complete even if logging fails. */
       }
+    };
+    /** Run one archive group while keeping its own and combined progress visible. */
+    const startExtractionTask = (
+      recordId: number,
+      job: ExtractionJob,
+      item: { key: string; root: string },
+      trigger: ExtractionTrigger,
+    ): void => {
+      if (extractionController.signal.aborted) return;
+      const task: ExtractionTask = {
+        key: item.key,
+        root: item.root,
+        output: `${item.root}.extracted`,
+        percent: 0,
+        state: "running",
+      };
+      job.tasks.set(item.key, task);
+      job.finishedAt = undefined;
+      const operation = (async () => {
+        try {
+          if (!(await detectArchive(task.root))) {
+            job.tasks.delete(task.key);
+            return;
+          }
+          await extractArchive(task.root, task.output, {
+            signal: extractionController.signal,
+            onProgress: (value) => {
+              if (value > task.percent) task.percent = Math.round(value);
+            },
+          });
+          if (!extractionController.signal.aborted) {
+            task.percent = 100;
+            task.state = "completed";
+          }
+        } catch (error) {
+          if (extractionController.signal.aborted) {
+            job.tasks.delete(task.key);
+            return;
+          }
+          task.state = "failed";
+          task.error = error instanceof Error ? error.message : String(error);
+          logExtractionFailure(recordId, error, trigger);
+        }
+      })()
+        .catch(() => undefined)
+        .finally(() => {
+          extractions.delete(operation);
+          if (!job.tasks.size || extractionJobs.get(recordId) !== job) return;
+          if ([...job.tasks.values()].every((item) => item.state !== "running"))
+            job.finishedAt ??= Date.now();
+        });
+      extractions.add(operation);
+    };
+    /** Start extraction for a record; failures never change its download state. */
+    const startExtraction = (
+      record: DownloadRecord,
+      items: { key: string; root: string }[],
+      trigger: ExtractionTrigger,
+      replace = false,
+    ): void => {
+      if (!items.length || extractionController.signal.aborted) return;
+      let job = replace ? undefined : extractionJobs.get(record.id);
+      if (!job) {
+        job = { id: record.id, tasks: new Map() };
+        extractionJobs.set(record.id, job);
+      }
+      for (const item of items) startExtractionTask(record.id, job, item, trigger);
+    };
+    /** Snapshot active extraction percentages for terminal dashboards. */
+    const listExtractions = (): ExtractionSnapshot[] => {
+      const now = Date.now();
+      const snapshots: ExtractionSnapshot[] = [];
+      for (const [id, job] of extractionJobs) {
+        const tasks = [...job.tasks.values()];
+        if (!tasks.length) {
+          extractionJobs.delete(id);
+          continue;
+        }
+        const running = tasks.filter((task) => task.state === "running");
+        const failed = tasks.find((task) => task.state === "failed");
+        const state = running.length
+          ? "running"
+          : failed
+            ? "failed"
+            : "completed";
+        if (state !== "running" && job.finishedAt) {
+          const ttl =
+            state === "failed"
+              ? FAILED_EXTRACTION_TTL_MS
+              : FINISHED_EXTRACTION_TTL_MS;
+          if (now - job.finishedAt > ttl) {
+            extractionJobs.delete(id);
+            continue;
+          }
+        }
+        const percent = Math.floor(
+          tasks.reduce(
+            (sum, task) =>
+              sum + (task.state === "completed" ? 100 : task.percent),
+            0,
+          ) / tasks.length,
+        );
+        const current = running[0] ?? failed ?? tasks[tasks.length - 1];
+        if (!current) continue;
+        snapshots.push({
+          id,
+          state,
+          percent,
+          archive: current.root,
+          output: current.output,
+          ...(failed?.error ? { error: failed.error } : {}),
+        });
+      }
+      return snapshots;
     };
     /**
      * Extract each completed archive as soon as its own parts are ready,
@@ -125,26 +264,15 @@ export async function startServer(
           attempted = new Set<string>();
           attemptedExtractions.set(record.id, attempted);
         }
-        for (const { key, root } of readyArchives(
+        const ready = readyArchives(
           record.files,
           record.state === "completed",
           attempted,
-        )) {
-          attempted.add(key);
-          const operation = (async () => {
-            if (await detectArchive(root))
-              await extractArchive(root, `${root}.extracted`, {
-                signal: extractionController.signal,
-              });
-          })()
-            .catch((error: unknown) => {
-              logExtractionFailure(record.id, error);
-            })
-            .finally(() => extractions.delete(operation));
-          extractions.add(operation);
-        }
+        );
+        for (const item of ready) attempted.add(item.key);
+        startExtraction(record, ready, "auto");
       } catch (error) {
-        logExtractionFailure(record.id, error);
+        logExtractionFailure(record.id, error, "auto");
       }
     };
     manager.events.on("progress", (record) =>
@@ -194,6 +322,7 @@ export async function startServer(
       if (request.method === "status")
         return { pid: process.pid, downloads: manager.list().length };
       if (request.method === "list") return manager.list();
+      if (request.method === "extractions") return listExtractions();
       return serial(async () => {
         if (stopped) throw new Error("The daemon is stopping.");
         const id = request.id;
@@ -226,6 +355,49 @@ export async function startServer(
             return "Daemon stopped; partial files are retained.";
           default: {
             if (!id) throw new Error("A positive download ID is required.");
+            if (request.method === "extract") {
+              const record = manager.list().find((item) => item.id === id);
+              if (!record) throw new Error("Download does not exist.");
+              if (record.state !== "completed")
+                throw new Error("Choose a completed download.");
+              const existing = extractionJobs.get(id);
+              if (
+                existing &&
+                [...existing.tasks.values()].some(
+                  (task) => task.state === "running",
+                )
+              )
+                throw new Error(
+                  "Extraction is already running for this download.",
+                );
+              const ready = readyArchives(record.files, true, new Set());
+              if (!ready.length)
+                throw new Error(
+                  "This download has no completed archive files.",
+                );
+              const archives = [];
+              for (const item of ready) {
+                try {
+                  if (await detectArchive(item.root)) archives.push(item);
+                } catch (error) {
+                  throw new Error(
+                    `Cannot open ${item.root}: ${error instanceof Error ? error.message : String(error)}`,
+                  );
+                }
+              }
+              if (!archives.length)
+                throw new Error(
+                  "No supported archives were found in this download.",
+                );
+              let attempted = attemptedExtractions.get(id);
+              if (!attempted) {
+                attempted = new Set<string>();
+                attemptedExtractions.set(id, attempted);
+              }
+              for (const item of archives) attempted.add(item.key);
+              startExtraction(record, archives, "manual", true);
+              return { extraction: "started", archives: archives.length };
+            }
             if (request.method === "pause") return manager.pause(id);
             if (request.method === "resume") return manager.resume(id);
             if (request.method === "cancel") return manager.cancel(id);

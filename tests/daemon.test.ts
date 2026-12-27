@@ -1,7 +1,9 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { sevenZipExecutable } from "../src/archive/index.js";
 import {
   daemonStatus,
   ensureDaemon,
@@ -11,7 +13,10 @@ import {
 import { socketPath } from "../src/daemon/protocol.js";
 import { startServer } from "../src/daemon/server.js";
 import type { DownloadEngine } from "../src/engines/types.js";
+import type { ExtractionSnapshot } from "../src/interfaces.js";
 import type { DownloadRecord } from "../src/storage/repositories/downloads.js";
+
+const sevenzip = await sevenZipExecutable().catch(() => undefined);
 
 /** Active fake engine isolates IPC tests from network and installed tools. */
 const engine: DownloadEngine = {
@@ -164,6 +169,135 @@ describe("daemon IPC", () => {
       error: null,
     });
   });
+
+  it("deletes downloaded files while keeping extracted folders", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "crux-delete-downloaded-"));
+    cleanup.push(() => rm(dir, { recursive: true, force: true }));
+    await writeFile(
+      join(dir, "config.json"),
+      JSON.stringify({ autoExtract: false }),
+    );
+    const archive = join(dir, "game.part1.rar");
+    await writeFile(archive, "downloaded archive");
+    await mkdir(join(dir, "game.part1.rar.extracted"), { recursive: true });
+    await writeFile(
+      join(dir, "game.part1.rar.extracted", "game.iso"),
+      "extracted iso",
+    );
+    const server = await startServer(dir, {
+      ...engine,
+      add: async () => "done",
+      status: async (id) => ({
+        id,
+        state: "completed",
+        totalBytes: 18,
+        completedBytes: 18,
+        bytesPerSecond: 0,
+        files: [
+          {
+            index: 1,
+            path: archive,
+            totalBytes: 18,
+            completedBytes: 18,
+            selected: true,
+          },
+        ],
+      }),
+    });
+    cleanup.push(server.close);
+    const id = await request<number>(
+      "add",
+      { target: "https://example.com/game.part1.rar", output: dir },
+      dir,
+    );
+    await expect
+      .poll(
+        async () =>
+          (await request<DownloadRecord[]>("list", {}, dir))[0]?.state,
+        { timeout: 3000 },
+      )
+      .toBe("completed");
+    await request("delete-files", { id, confirmed: true }, dir);
+    await expect(readFile(archive)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(
+      await readFile(
+        join(dir, "game.part1.rar.extracted", "game.iso"),
+        "utf8",
+      ),
+    ).toBe("extracted iso");
+  });
+
+  it.skipIf(!sevenzip)(
+    "extracts a completed archive on demand and reports progress",
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), "crux-manual-extract-"));
+      cleanup.push(() => rm(dir, { recursive: true, force: true }));
+      await writeFile(
+        join(dir, "config.json"),
+        JSON.stringify({ autoExtract: false }),
+      );
+      await writeFile(join(dir, "hello.txt"), "CRUX manual extraction");
+      execFileSync(
+        sevenzip!,
+        ["a", "-tzip", join(dir, "pack.zip"), "hello.txt"],
+        { cwd: dir, stdio: "ignore" },
+      );
+      const server = await startServer(dir, {
+        ...engine,
+        add: async () => "done",
+        status: async (id) => ({
+          id,
+          state: "completed",
+          totalBytes: 10,
+          completedBytes: 10,
+          bytesPerSecond: 0,
+          files: [
+            {
+              index: 1,
+              path: join(dir, "pack.zip"),
+              totalBytes: 10,
+              completedBytes: 10,
+              selected: true,
+            },
+          ],
+        }),
+      });
+      cleanup.push(server.close);
+      const id = await request<number>(
+        "add",
+        { target: "https://example.com/pack.zip", output: dir },
+        dir,
+      );
+      await expect
+        .poll(
+          async () =>
+            (await request<DownloadRecord[]>("list", {}, dir))[0]?.state,
+          { timeout: 3000 },
+        )
+        .toBe("completed");
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(await request<ExtractionSnapshot[]>("extractions", {}, dir)).toEqual(
+        [],
+      );
+      await request("extract", { id }, dir);
+      await expect
+        .poll(
+          async () =>
+            (await request<ExtractionSnapshot[]>("extractions", {}, dir)).find(
+              (item) => item.id === id,
+            )?.state,
+          { timeout: 5000 },
+        )
+        .toBe("completed");
+      const snapshot = (
+        await request<ExtractionSnapshot[]>("extractions", {}, dir)
+      ).find((item) => item.id === id);
+      expect(snapshot).toMatchObject({ state: "completed", percent: 100 });
+      expect(
+        await readFile(join(dir, "pack.zip.extracted", "hello.txt"), "utf8"),
+      ).toBe("CRUX manual extraction");
+    },
+  );
 
   it("rejects a second daemon without removing the first one's lock", async () => {
     const dir = await setup();

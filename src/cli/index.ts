@@ -335,7 +335,7 @@ archive
 archive
   .command("extract <file>")
   .description(
-    "extract without overwriting existing files (20 GiB expanded limit); accepts any part of a split archive",
+    "extract without overwriting existing files (safe expanded limit; at least 20 GiB); accepts any part of a split archive",
   )
   .option(
     "-o, --output <dir>",

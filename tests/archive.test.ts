@@ -1,5 +1,12 @@
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import {
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -13,6 +20,7 @@ import {
   primaryArchive,
   readyArchives,
   safeArchivePath,
+  sevenZipExecutable,
 } from "../src/archive/index.js";
 import {
   assertSafeDestination,
@@ -23,9 +31,7 @@ import {
 /** Temporary directories cleaned up after each security test. */
 const dirs: string[] = [];
 /** Use real extraction integration tests only when a system executable exists. */
-const sevenzip = ["7zz", "7z", "7za"].find(
-  (executable) => spawnSync(executable, ["i"], { timeout: 5000 }).status === 0,
-);
+const sevenzip = await sevenZipExecutable().catch(() => undefined);
 afterEach(async () => {
   for (const dir of dirs) await rm(dir, { recursive: true, force: true });
   dirs.length = 0;
@@ -169,16 +175,41 @@ describe("archive and file safety", () => {
       });
       expect(await listArchive(archive)).toMatchObject([{ path: "hello.txt" }]);
       const output = join(dir, "output");
-      await extractArchive(archive, output);
+      const progress: number[] = [];
+      await extractArchive(archive, output, {
+        onProgress: (value) => progress.push(value),
+      });
       expect(await readFile(join(output, "hello.txt"), "utf8")).toBe(
         "CRUX archive integration",
       );
+      expect(progress.at(-1)).toBe(100);
       await expect(extractArchive(archive, output)).rejects.toThrow(
         "overwrite",
       );
       expect(await readFile(join(output, "hello.txt"), "utf8")).toBe(
         "CRUX archive integration",
       );
+    },
+  );
+
+  it("parses current 7-Zip listings with empty hard and symbolic link fields", () => {
+    expect(
+      parseArchiveListing(
+        "Path = game.iso\nSize = 100\nFolder = -\nSymbolic Link = \nHard Link = \nCopy Link = \n",
+      ),
+    ).toEqual([{ path: "game.iso", size: 100, directory: false }]);
+  });
+
+  it.skipIf(!sevenzip)(
+    "does not create an empty destination when extraction fails",
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), "crux-failed-extract-"));
+      dirs.push(dir);
+      const output = join(dir, "failed.extracted");
+      await expect(
+        extractArchive(join(dir, "missing.zip"), output),
+      ).rejects.toThrow();
+      await expect(stat(output)).rejects.toMatchObject({ code: "ENOENT" });
     },
   );
 

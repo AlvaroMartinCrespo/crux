@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { sevenZipExecutable } from "../archive/index.js";
 
 /** Version probes and installation guidance for optional download tools. */
 const TOOLS = [
@@ -29,7 +30,7 @@ const TOOLS = [
     args: ["i"],
     purpose: "Archive listing and extraction (7z also supported)",
     install:
-      "macOS: brew install sevenzip | Linux: apt install 7zip | Windows: winget install 7zip.7zip (add its folder to PATH)",
+      "macOS: brew install sevenzip | Linux: apt install 7zip | Windows: winget install 7zip.7zip",
   },
 ];
 
@@ -38,26 +39,25 @@ export async function doctor(json = false): Promise<void> {
   const run = promisify(execFile);
   const tools = await Promise.all(
     TOOLS.map(async (tool) => {
-      for (const executable of tool.name === "7zz"
-        ? ["7zz", "7z", "7za"]
-        : [tool.name]) {
-        try {
-          const result = await run(executable, tool.args, {
-            timeout: 5000,
-            maxBuffer: 128 * 1024,
-            windowsHide: true,
-          });
-          return {
-            ...tool,
-            executable,
-            available: true,
-            version: result.stdout.trim().split("\n").find(Boolean),
-          };
-        } catch {
-          /* Try the next platform-specific executable name. */
-        }
+      try {
+        const executable =
+          tool.name === "7zz"
+            ? await sevenZipExecutable()
+            : tool.name;
+        const result = await run(executable, tool.args, {
+          timeout: 5000,
+          maxBuffer: 128 * 1024,
+          windowsHide: true,
+        });
+        return {
+          ...tool,
+          executable,
+          available: true,
+          version: result.stdout.trim().split("\n").find(Boolean),
+        };
+      } catch {
+        return { ...tool, available: false };
       }
-      return { ...tool, available: false };
     }),
   );
   if (json) {
