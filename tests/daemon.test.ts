@@ -14,6 +14,8 @@ import { socketPath } from "../src/daemon/protocol.js";
 import { startServer } from "../src/daemon/server.js";
 import type { DownloadEngine } from "../src/engines/types.js";
 import type { ExtractionSnapshot } from "../src/interfaces.js";
+import { openDatabase } from "../src/storage/database.js";
+import { DownloadRepository } from "../src/storage/repositories/downloads.js";
 import type { DownloadRecord } from "../src/storage/repositories/downloads.js";
 
 const sevenzip = await sevenZipExecutable().catch(() => undefined);
@@ -225,6 +227,48 @@ describe("daemon IPC", () => {
         "utf8",
       ),
     ).toBe("extracted iso");
+  });
+
+  it("does not restart extraction after deleting downloaded files", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "crux-delete-no-extract-"));
+    cleanup.push(() => rm(dir, { recursive: true, force: true }));
+    const archive = join(dir, "game.part1.rar");
+    await writeFile(archive, "downloaded archive");
+    const database = openDatabase(join(dir, "crux.db"));
+    const repository = new DownloadRepository(database);
+    const { id } = repository.create(
+      "https://example.com/game.part1.rar",
+      dir,
+    );
+    repository.update(id, {
+      state: "completed",
+      totalBytes: 18,
+      completedBytes: 18,
+      files: [
+        {
+          index: 1,
+          path: archive,
+          totalBytes: 18,
+          completedBytes: 18,
+          selected: true,
+        },
+      ],
+    });
+    repository.log(id, "completed");
+    database.close();
+    const server = await startServer(dir, engine);
+    cleanup.push(server.close);
+    await request("delete-files", { id, confirmed: true }, dir);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(await request<ExtractionSnapshot[]>("extractions", {}, dir)).toEqual(
+      [],
+    );
+    const check = openDatabase(join(dir, "crux.db"));
+    const history = new DownloadRepository(check).history(id);
+    check.close();
+    expect(history.some((action) => action.startsWith("auto-extract-failed"))).toBe(
+      false,
+    );
   });
 
   it.skipIf(!sevenzip)(

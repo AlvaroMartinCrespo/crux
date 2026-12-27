@@ -149,6 +149,35 @@ describe("terminal dashboard", () => {
     await expect
       .poll(() => app.lastFrame())
       .toContain("Delete downloaded files only (keep extracted files)");
+    for (let index = 0; index < 3; index++) {
+      app.stdin.write("\u001b[B");
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    app.stdin.write("\r");
+    await expect.poll(() => app.lastFrame()).toContain("Y Confirm");
+    app.stdin.write("y");
+    await expect
+      .poll(() =>
+        vi
+          .mocked(request)
+          .mock.calls.some(
+            ([method, params]) =>
+              method === "forget" &&
+              params?.id === 1 &&
+              params?.confirmed === true,
+          ),
+      )
+      .toBe(true);
+    expect(
+      vi
+        .mocked(request)
+        .mock.calls.some(
+          ([method, params]) =>
+            method === "delete-files" &&
+            params?.id === 1 &&
+            params?.confirmed === true,
+        ),
+    ).toBe(true);
   });
   it("provides scrollable help describing multi-part downloads and hosts", async () => {
     const app = render(createElement(App));

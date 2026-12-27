@@ -129,7 +129,8 @@ export async function startServer(
     ): void => {
       if (extractionController.signal.aborted) return;
       try {
-        if (repository.get(id))
+        const record = repository.get(id);
+        if (record && record.state !== "removed")
           repository.log(
             id,
             `${trigger === "auto" ? "auto-extract-failed" : "extract-failed"}: ${error instanceof Error ? error.message : String(error)}`,
@@ -210,6 +211,11 @@ export async function startServer(
       const now = Date.now();
       const snapshots: ExtractionSnapshot[] = [];
       for (const [id, job] of extractionJobs) {
+        const record = repository.get(id);
+        if (!record || record.state === "removed") {
+          extractionJobs.delete(id);
+          continue;
+        }
         const tasks = [...job.tasks.values()];
         if (!tasks.length) {
           extractionJobs.delete(id);
@@ -258,6 +264,7 @@ export async function startServer(
      */
     const scheduleAutoExtraction = (record: DownloadRecord): void => {
       if (!config.autoExtract) return;
+      if (record.state !== "active" && record.state !== "completed") return;
       try {
         let attempted = attemptedExtractions.get(record.id);
         if (!attempted) {
@@ -279,6 +286,11 @@ export async function startServer(
       scheduleAutoExtraction(record),
     );
     manager.events.on("state", (record) => {
+      if (record.state === "removed") {
+        extractionJobs.delete(record.id);
+        attemptedExtractions.delete(record.id);
+        return;
+      }
       scheduleAutoExtraction(record);
       if (record.state !== "completed") return;
       if (config.notifications) {
@@ -406,7 +418,10 @@ export async function startServer(
                 throw new Error(
                   "Confirmation is required before deleting history.",
                 );
-              return manager.forget(id);
+              manager.forget(id);
+              extractionJobs.delete(id);
+              attemptedExtractions.delete(id);
+              return;
             }
             if (request.method === "priority")
               return manager.prioritize(id, request.priority ?? 0);

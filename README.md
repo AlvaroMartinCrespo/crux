@@ -103,7 +103,7 @@ The dashboard provides state filters, ASCII progress bars, speeds, details, torr
 | Escape             | Return, cancel a dialog or abort interactive extraction |
 | Q / Ctrl+C         | Close the dashboard                                     |
 
-Deletion requires confirmation. Removing history keeps files. Cancelling keeps partial files unless file deletion is explicitly selected. The dashboard's **Delete** menu can delete only the downloaded files while keeping extracted folders intact. File deletion only targets paths reported by the engine; it never recursively deletes the destination folder or follows symlinks.
+Deletion requires confirmation. Removing history keeps files. Cancelling keeps partial files unless file deletion is explicitly selected. The dashboard's **Delete** menu can delete only the downloaded files while keeping extracted folders intact and removing the completed entry from the list. File deletion only targets paths reported by the engine; it never recursively deletes the destination folder or follows symlinks.
 
 ### Screen Readers and Scripts
 

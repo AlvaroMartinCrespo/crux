@@ -174,9 +174,10 @@ export function App() {
   );
   const selectedIndex = Math.min(selected, Math.max(0, filtered.length - 1));
   const current = filtered[selectedIndex];
-  const currentExtraction = current
-    ? extractions.find((item) => item.id === current.id)
-    : undefined;
+  const currentExtraction =
+    current && current.state !== "removed"
+      ? extractions.find((item) => item.id === current.id)
+      : undefined;
   const visibleRows = Math.max(1, size.height - 13);
   const menuRows = Math.max(1, size.height - 7);
   const offset = Math.max(0, selectedIndex - visibleRows + 1);
@@ -662,6 +663,7 @@ export function App() {
             if (current.state !== "completed")
               throw new Error("Choose a completed download.");
             await request("delete-files", { id: current.id, confirmed: true });
+            await request("forget", { id: current.id, confirmed: true });
           },
         },
       ]);
@@ -711,9 +713,10 @@ export function App() {
             {filtered
               .slice(offset, offset + visibleRows)
               .map((record, index) => {
-                const activeExtraction = extractions.find(
-                  (item) => item.id === record.id,
-                );
+                const activeExtraction =
+                  record.state === "removed"
+                    ? undefined
+                    : extractions.find((item) => item.id === record.id);
                 const extracting = activeExtraction?.state === "running";
                 const extractionFailed =
                   activeExtraction?.state === "failed";
