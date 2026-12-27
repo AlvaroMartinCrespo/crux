@@ -11,6 +11,7 @@ import {
   rm,
 } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
+import type { DownloadFile } from "../engines/types.js";
 import { assertSafeDestination, containedPath } from "../utils/files.js";
 
 /** Supported formats recognized by signature or a conventional extension. */
@@ -111,6 +112,44 @@ export function archiveRoots(files: string[]): string[] {
   return [...groups.values()]
     .map((group) => group.root)
     .filter((root): root is string => Boolean(root));
+}
+
+/** One archive group whose selected files are complete and can be extracted now. */
+export interface ReadyArchive {
+  /** Group key shared by all volumes of the archive. */
+  key: string;
+  /** Primary archive path passed to 7-Zip. */
+  root: string;
+}
+
+/**
+ * Pick completed archive groups without waiting for unrelated files in the
+ * same download record. Multi-volume archives wait for all their parts.
+ */
+export function readyArchives(
+  files: DownloadFile[],
+  finished: boolean,
+  attempted: ReadonlySet<string>,
+): ReadyArchive[] {
+  const groups = new Map<string, DownloadFile[]>();
+  for (const file of files) {
+    if (file.selected === false || !file.path) continue;
+    const key = multipartPartInfo(file.path)?.key ?? file.path.toLowerCase();
+    const group = groups.get(key);
+    if (group) group.push(file);
+    else groups.set(key, [file]);
+  }
+  const ready: ReadyArchive[] = [];
+  for (const [key, group] of groups) {
+    if (attempted.has(key)) continue;
+    const complete = group.every((file) =>
+      file.totalBytes > 0 ? file.completedBytes >= file.totalBytes : finished,
+    );
+    if (!complete) continue;
+    const root = archiveRoots(group.map((file) => file.path))[0];
+    if (root) ready.push({ key, root });
+  }
+  return ready;
 }
 
 /** Follow a secondary volume name to its primary archive when that file exists. */

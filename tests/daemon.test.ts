@@ -126,6 +126,45 @@ describe("daemon IPC", () => {
     expect((await daemonStatus(dir))?.pid).toBe(process.pid);
   });
 
+  it("keeps a completed download completed when automatic extraction fails", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "crux-auto-extract-"));
+    cleanup.push(() => rm(dir, { recursive: true, force: true }));
+    const server = await startServer(dir, {
+      ...engine,
+      add: async () => "done",
+      status: async (id) => ({
+        id,
+        state: "completed",
+        totalBytes: 10,
+        completedBytes: 10,
+        bytesPerSecond: 0,
+        files: [
+          {
+            index: 1,
+            path: join(dir, "missing.zip"),
+            totalBytes: 10,
+            completedBytes: 10,
+            selected: true,
+          },
+        ],
+      }),
+    });
+    cleanup.push(server.close);
+    await request("add", { target: "https://example.com/missing.zip", output: dir }, dir);
+    await expect
+      .poll(
+        async () =>
+          (await request<DownloadRecord[]>("list", {}, dir))[0]?.state,
+        { timeout: 3000 },
+      )
+      .toBe("completed");
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect((await request<DownloadRecord[]>("list", {}, dir))[0]).toMatchObject({
+      state: "completed",
+      error: null,
+    });
+  });
+
   it("rejects a second daemon without removing the first one's lock", async () => {
     const dir = await setup();
     await expect(startServer(dir, engine)).rejects.toThrow("already running");

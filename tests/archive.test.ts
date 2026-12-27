@@ -11,6 +11,7 @@ import {
   multipartPartInfo,
   parseArchiveListing,
   primaryArchive,
+  readyArchives,
   safeArchivePath,
 } from "../src/archive/index.js";
 import {
@@ -74,6 +75,69 @@ describe("multi-part archive helpers", () => {
       join("dl", "backup.7z.001"),
       join("dl", "plain.zip"),
       join("dl", "old.rar"),
+    ]);
+  });
+
+  it("extracts each completed archive without waiting for unrelated files", () => {
+    const progress = (
+      file: string,
+      completedBytes: number,
+      totalBytes: number,
+      selected = true,
+    ) => ({
+      index: 1,
+      path: join("dl", file),
+      totalBytes,
+      completedBytes,
+      selected,
+    });
+    const ready = progress("one.zip", 10, 10);
+    const pending = progress("two.zip", 5, 10);
+    expect(readyArchives([ready, pending], false, new Set())).toEqual([
+      { key: join("dl", "one.zip").toLowerCase(), root: join("dl", "one.zip") },
+    ]);
+    expect(
+      readyArchives(
+        [ready, pending],
+        false,
+        new Set([join("dl", "one.zip").toLowerCase()]),
+      ),
+    ).toEqual([]);
+    expect(
+      readyArchives([progress("skip.zip", 10, 10, false)], true, new Set()),
+    ).toEqual([]);
+  });
+
+  it("waits only for all volumes of the same split archive", () => {
+    const progress = (file: string, completedBytes: number, totalBytes: number) => ({
+      index: 1,
+      path: join("dl", file),
+      totalBytes,
+      completedBytes,
+      selected: true,
+    });
+    const part1 = progress("movie.part1.rar", 10, 10);
+    const partialPart2 = progress("movie.part2.rar", 5, 10);
+    expect(readyArchives([part1, partialPart2], false, new Set())).toEqual([]);
+    const completePart2 = progress("movie.part2.rar", 10, 10);
+    expect(
+      readyArchives([part1, completePart2], false, new Set()),
+    ).toEqual([
+      {
+        key: join("dl", "movie.rar").toLowerCase(),
+        root: join("dl", "movie.part1.rar"),
+      },
+    ]);
+    expect(
+      readyArchives([progress("unknown.bin", 0, 0)], false, new Set()),
+    ).toEqual([]);
+    expect(
+      readyArchives([progress("unknown.bin", 0, 0)], true, new Set()),
+    ).toEqual([
+      {
+        key: join("dl", "unknown.bin").toLowerCase(),
+        root: join("dl", "unknown.bin"),
+      },
     ]);
   });
 

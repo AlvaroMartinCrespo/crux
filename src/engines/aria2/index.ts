@@ -56,6 +56,33 @@ export const PUBLIC_TRACKERS = [
   "udp://tracker.moeking.me:6969/announce",
 ];
 
+const RPC_TIMEOUT_MS = 15_000;
+
+/** Ask aria2 for only the fields CRUX uses to avoid multi-megabyte bitfield payloads. */
+const STATUS_KEYS = [
+  "gid",
+  "status",
+  "totalLength",
+  "completedLength",
+  "downloadSpeed",
+  "errorCode",
+  "errorMessage",
+  "followedBy",
+  "files",
+  "connections",
+  "numSeeders",
+];
+
+/** Retry only transport/timeout failures; JSON-RPC errors are deterministic. */
+function isTransientRpcError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.name === "TimeoutError" ||
+      error.name === "AbortError" ||
+      error.name === "TypeError")
+  );
+}
+
 const ARIA2_ERROR_HINTS: Record<string, string> = {
   "2": "Timed out with no progress. For torrents, no peers were found; check the tracker link, firewall or DHT, then retry.",
   "3": "The server or file was not found (HTTP 404).",
@@ -204,10 +231,14 @@ export async function startAria2(
     child.on("close", () => resolve()),
   );
 
-  async function call<T>(method: string, ...params: unknown[]): Promise<T> {
+  async function rpc<T>(
+    method: string,
+    params: unknown[],
+    timeoutMs = RPC_TIMEOUT_MS,
+  ): Promise<T> {
     const response = await fetch(`http://127.0.0.1:${port}/jsonrpc`, {
       method: "POST",
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(timeoutMs),
       body: JSON.stringify({
         jsonrpc: "2.0",
         id: 1,
@@ -223,9 +254,13 @@ export async function startAria2(
     return body.result as T;
   }
 
+  async function call<T>(method: string, ...params: unknown[]): Promise<T> {
+    return rpc<T>(method, params);
+  }
+
   for (let attempt = 0; ; attempt++) {
     try {
-      await call("getVersion");
+      await rpc("getVersion", [], 5000);
       break;
     } catch (error) {
       if (failure || attempt >= 50) {
@@ -268,7 +303,21 @@ export async function startAria2(
       }
       throw new Error("This link cannot be downloaded by aria2.");
     },
-    status: async (id) => toStatus(await call<RawStatus>("tellStatus", id)),
+    status: async (id) => {
+      let lastError: unknown;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          return toStatus(
+            await rpc<RawStatus>("tellStatus", [id, STATUS_KEYS]),
+          );
+        } catch (error) {
+          lastError = error;
+          if (!isTransientRpcError(error) || attempt === 1) throw error;
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+      }
+      throw lastError;
+    },
     pause: async (id) => void (await call("pause", id)),
     resume: async (id) => void (await call("unpause", id)),
     remove: async (id) => void (await call("forceRemove", id)),

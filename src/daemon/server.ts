@@ -12,11 +12,7 @@ import {
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import notifier from "node-notifier";
-import {
-  archiveRoots,
-  detectArchive,
-  extractArchive,
-} from "../archive/index.js";
+import { detectArchive, extractArchive, readyArchives } from "../archive/index.js";
 import {
   getConfigDir,
   loadConfig,
@@ -27,6 +23,7 @@ import {
 import { DownloadManager } from "../core/download-manager.js";
 import { createEngine } from "../engines/index.js";
 import type { DownloadEngine } from "../engines/types.js";
+import type { DownloadRecord } from "../interfaces.js";
 import { openDatabase } from "../storage/database.js";
 import { DownloadRepository } from "../storage/repositories/downloads.js";
 import { deleteTrackedFile } from "../utils/files.js";
@@ -89,7 +86,7 @@ export async function startServer(
   let database: ReturnType<typeof openDatabase> | undefined;
   let engine: DownloadEngine | undefined;
   try {
-    const config = await loadConfig(configPath);
+    let config = await loadConfig(configPath);
     database = openDatabase(join(dir, "crux.db"));
     engine = suppliedEngine ?? createEngine(config);
     const repository = new DownloadRepository(database);
@@ -102,7 +99,59 @@ export async function startServer(
     manager.restore();
     const extractions = new Set<Promise<unknown>>();
     const extractionController = new AbortController();
+    const attemptedExtractions = new Map<number, Set<string>>();
+    /** Diagnostics must never change a download's state or throw into polling. */
+    const logExtractionFailure = (id: number, error: unknown): void => {
+      if (extractionController.signal.aborted) return;
+      try {
+        if (repository.get(id))
+          repository.log(
+            id,
+            `auto-extract-failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+      } catch {
+        /* The download itself is still complete even if logging fails. */
+      }
+    };
+    /**
+     * Extract each completed archive as soon as its own parts are ready,
+     * without waiting for unrelated files in the same download record.
+     */
+    const scheduleAutoExtraction = (record: DownloadRecord): void => {
+      if (!config.autoExtract) return;
+      try {
+        let attempted = attemptedExtractions.get(record.id);
+        if (!attempted) {
+          attempted = new Set<string>();
+          attemptedExtractions.set(record.id, attempted);
+        }
+        for (const { key, root } of readyArchives(
+          record.files,
+          record.state === "completed",
+          attempted,
+        )) {
+          attempted.add(key);
+          const operation = (async () => {
+            if (await detectArchive(root))
+              await extractArchive(root, `${root}.extracted`, {
+                signal: extractionController.signal,
+              });
+          })()
+            .catch((error: unknown) => {
+              logExtractionFailure(record.id, error);
+            })
+            .finally(() => extractions.delete(operation));
+          extractions.add(operation);
+        }
+      } catch (error) {
+        logExtractionFailure(record.id, error);
+      }
+    };
+    manager.events.on("progress", (record) =>
+      scheduleAutoExtraction(record),
+    );
     manager.events.on("state", (record) => {
+      scheduleAutoExtraction(record);
       if (record.state !== "completed") return;
       if (config.notifications) {
         try {
@@ -118,29 +167,6 @@ export async function startServer(
           console.error(
             "Desktop notifications are unavailable in this session.",
           );
-        }
-      }
-      if (config.autoExtract) {
-        const roots = archiveRoots(record.files.map((file) => file.path));
-        for (const root of roots) {
-          const operation = (async () => {
-            if (await detectArchive(root))
-              await extractArchive(root, `${root}.extracted`, {
-                signal: extractionController.signal,
-              });
-          })()
-            .catch((error: unknown) => {
-              if (
-                !extractionController.signal.aborted &&
-                repository.get(record.id)
-              )
-                repository.log(
-                  record.id,
-                  `auto-extract-failed: ${error instanceof Error ? error.message : String(error)}`,
-                );
-            })
-            .finally(() => extractions.delete(operation));
-          extractions.add(operation);
         }
       }
     });
@@ -189,10 +215,11 @@ export async function startServer(
             return loadConfig(configPath);
           case "save-settings": {
             if (!request.settings) throw new Error("Settings are required.");
-            return saveConfig(
+            config = await saveConfig(
               { ...(await loadConfig(configPath)), ...request.settings },
               configPath,
             );
+            return config;
           }
           case "stop":
             setImmediate(() => void close());

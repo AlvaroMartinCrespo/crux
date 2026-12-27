@@ -106,17 +106,18 @@ export function createEngine(config: CruxConfig): DownloadEngine {
     id: string,
     group: GroupJob,
   ): Promise<DownloadStatus> {
-    const statuses: DownloadStatus[] = [];
-    for (let index = 0; index < group.ids.length; index++) {
-      let current = group.ids[index]!;
-      let status = await leafStatus(current);
-      for (let guard = 0; status.nextId && guard < 10; guard++) {
-        current = status.nextId;
-        group.ids[index] = current;
-        status = await leafStatus(current);
-      }
-      statuses.push(status);
-    }
+    const statuses = await Promise.all(
+      group.ids.map(async (initial, index) => {
+        let current = initial;
+        let status = await leafStatus(current);
+        for (let guard = 0; status.nextId && guard < 10; guard++) {
+          current = status.nextId;
+          group.ids[index] = current;
+          status = await leafStatus(current);
+        }
+        return status;
+      }),
+    );
     return aggregateStatus(id, statuses);
   }
 

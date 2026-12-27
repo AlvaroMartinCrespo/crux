@@ -12,7 +12,7 @@ describe("config: valores por defecto", () => {
       perDownloadSpeedLimit: 0,
       onClose: "keepDownloading",
       keepHistory: true,
-      autoExtract: false,
+      autoExtract: true,
       notifications: true,
     });
   });

@@ -207,6 +207,67 @@ describe("multi-part and torrent helpers", () => {
 
 describe("real HTTP engine", () => {
   it.skipIf(spawnSync("aria2c", ["--version"]).status !== 0)(
+    "retries a transient aria2 RPC timeout while polling status",
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), "crux-http-retry-"));
+      const content = Buffer.alloc(128 * 1024, 7);
+      const server = createServer((_request, response) => {
+        response.writeHead(200, {
+          "Content-Length": content.length,
+          "Content-Type": "application/octet-stream",
+        });
+        response.end(content);
+      });
+      await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+      let engine: Awaited<ReturnType<typeof startAria2>> | undefined;
+      try {
+        engine = await startAria2(1);
+        const address = server.address();
+        if (!address || typeof address === "string")
+          throw new Error("Expected a TCP server address.");
+        const id = await engine.add(
+          parseLink(
+            `http://127.0.0.1:${address.port}/retry.bin`,
+          ) as DownloadableLink,
+          dir,
+        );
+        const originalFetch = globalThis.fetch;
+        let failures = 0;
+        vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+          const url =
+            typeof input === "string"
+              ? input
+              : input instanceof URL
+                ? input.href
+                : input.url;
+          if (url.includes("/jsonrpc") && failures === 0) {
+            failures++;
+            throw new DOMException(
+              "The operation was aborted due to timeout",
+              "TimeoutError",
+            );
+          }
+          return originalFetch(input, init);
+        });
+        const first = await engine.status(id);
+        expect(["active", "queued", "completed"]).toContain(first.state);
+        expect(failures).toBe(1);
+        await expect
+          .poll(async () => (await engine!.status(id)).state, {
+            timeout: 15_000,
+          })
+          .toBe("completed");
+        expect(await readFile(join(dir, "retry.bin"))).toEqual(content);
+      } finally {
+        await engine?.close();
+        await new Promise<void>((done) => server.close(() => done()));
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    20_000,
+  );
+
+  it.skipIf(spawnSync("aria2c", ["--version"]).status !== 0)(
     "downloads bytes from a local HTTP server",
     async () => {
       const dir = await mkdtemp(join(tmpdir(), "crux-http-"));

@@ -64,17 +64,18 @@ export class HostEngine implements DownloadEngine {
   async status(id: string): Promise<DownloadStatus> {
     const job = this.get(id);
     const aria = await this.aria!;
-    const statuses: DownloadStatus[] = [];
-    for (let index = 0; index < job.ids.length; index++) {
-      let current = job.ids[index]!;
-      let status = await aria.status(current);
-      for (let guard = 0; status.nextId && guard < 10; guard++) {
-        current = status.nextId;
-        job.ids[index] = current;
-        status = await aria.status(current);
-      }
-      statuses.push(status);
-    }
+    const statuses = await Promise.all(
+      job.ids.map(async (initial, index) => {
+        let current = initial;
+        let status = await aria.status(current);
+        for (let guard = 0; status.nextId && guard < 10; guard++) {
+          current = status.nextId;
+          job.ids[index] = current;
+          status = await aria.status(current);
+        }
+        return status;
+      }),
+    );
     return aggregateStatus(id, statuses);
   }
 

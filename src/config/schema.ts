@@ -34,7 +34,7 @@ export const configSchema = z.object({
   /** Conservar el historial de descargas. */
   keepHistory: z.boolean().default(true),
   /** Descomprimir automáticamente los archivos al completar la descarga. */
-  autoExtract: z.boolean().default(false),
+  autoExtract: z.boolean().default(true),
   /** Notificar al completar una descarga. */
   notifications: z.boolean().default(true),
 });

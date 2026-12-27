@@ -153,13 +153,13 @@ crux config show
 crux config set maxConcurrentDownloads 3
 crux config set downloadDir "/path/to/downloads"
 crux config set onClose stopDownloads
-crux config set autoExtract true
+crux config set autoExtract false
 crux daemon restart
 ```
 
 Settings include default and torrent folders, shared concurrency, aria2 connections and speed limits, close behavior, history, automatic extraction and desktop notifications. Engine and queue changes require a daemon restart. Desktop notifications depend on a graphical user session and OS notification support; they may be unavailable on headless systems.
 
-The default close behavior is `keepDownloading`. Select `stopDownloads` to stop the daemon when leaving the dashboard or a followed plain download. Automatic extraction is off by default and writes to a separate `.extracted` folder without overwriting existing files.
+The default close behavior is `keepDownloading`. Select `stopDownloads` to stop the daemon when leaving the dashboard or a followed plain download. Automatic extraction is on by default and writes to a separate `.extracted` folder without overwriting existing files. Each completed archive is extracted as soon as its own files are complete without waiting for unrelated downloads in the same batch; split archives wait only until all their volumes are complete. Extraction errors are logged without changing the download to failed.
 
 Configuration and history live in:
 
