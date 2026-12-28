@@ -62,7 +62,10 @@ export async function download(
     process.stdout.isTTY &&
     process.env.TERM !== "dumb"
   ) {
-    const app = render(createElement(App), { exitOnCtrlC: false });
+    const app = render(createElement(App), {
+      exitOnCtrlC: false,
+      alternateScreen: process.env.INK_SCREEN_READER !== "true",
+    });
     await app.waitUntilExit();
     return;
   }

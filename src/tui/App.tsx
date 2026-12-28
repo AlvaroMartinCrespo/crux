@@ -36,7 +36,16 @@ const FILTERS = [
   "completed",
   "failed",
 ] as const;
-/** Terminal colors reinforce text states but never replace them. */
+/** Short filter labels keep every filter visible on narrow terminals. */
+const FILTER_SHORT: Record<(typeof FILTERS)[number], string> = {
+  all: "ALL",
+  active: "ACT",
+  queued: "QUE",
+  paused: "PAU",
+  completed: "DONE",
+  failed: "FAIL",
+};
+/** Terminal colors reinforce text and symbols; they never carry meaning alone. */
 const COLORS: Record<string, string> = {
   active: "cyan",
   completed: "green",
@@ -45,6 +54,23 @@ const COLORS: Record<string, string> = {
   queued: "white",
   removed: "gray",
 };
+/** Distinct glyphs keep states recognizable without relying on color. */
+const STATE_GLYPHS: Record<string, string> = {
+  active: "●",
+  completed: "✓",
+  failed: "✕",
+  paused: "◐",
+  queued: "○",
+  removed: "×",
+};
+const ACCENT = "cyan";
+const MUTED = "gray";
+const WARNING = "yellow";
+const DANGER = "red";
+const SUCCESS = "green";
+const MAIN_HINTS_1 =
+  "↑↓ Select   Tab/←→ Filter   Enter Details   Space Pause/Resume   A Actions   D Delete";
+const MAIN_HINTS_2 = "N New   M Multi-part   S Settings   ? Help   Q Quit";
 
 /** One labeled text input operation. */
 interface Prompt {
@@ -55,24 +81,61 @@ interface Prompt {
   /** Validates and applies submitted text. */
   submit: (value: string) => Promise<void>;
 }
-/** Scrollable help text; every row remains readable without color or icons. */
-const HELP_LINES = [
-  "N adds a direct link, MEGA share, public host page, video URL, magnet or torrent.",
-  "You can paste several links separated by spaces to group them as one download.",
-  "M adds a multi-part download: enter how many parts, then each part link.",
-  "Each completed archive is extracted immediately; split archives wait only for their own parts.",
-  "Automatic extraction is on by default and an extraction error never fails the download.",
-  "Completed archives show an extraction progress bar; Actions can extract them again manually.",
-  "Torrents and magnets use public trackers, DHT and a stall timeout for stuck peers.",
-  "Space pauses or resumes the selected download, including failed transfers.",
-  "A opens actions: details, folder, Extract / descomprimir, archive inspection and more.",
-  "D offers history, cancellation and deletion of downloaded files while keeping extracted folders.",
-  "S edits settings with friendly descriptions; restart the daemon after engine changes.",
-  "Arrows scroll lists and detail menus; Escape always returns to the list.",
-  "Q closes this panel. Downloads continue unless onClose is stopDownloads.",
-  "Supported public hosts include Gofile, 1fichier, MediaFire, Pixeldrain, SourceForge, Dropbox and MEGA.",
-  "For screen readers and scripts, use crux --plain, crux list --json or crux <link> --background.",
-  "Run crux doctor to check aria2, yt-dlp, FFmpeg and 7-Zip.",
+/** One scrollable line of help, either a section heading or an explanation. */
+type HelpEntry = { heading: string } | { text: string };
+/** Structured keyboard reference; readable with or without color. */
+const HELP_ENTRIES: HelpEntry[] = [
+  { heading: "ADDING DOWNLOADS" },
+  {
+    text: "N  Add a link, MEGA share, host page, video, magnet or .torrent.",
+  },
+  {
+    text: "Paste space-separated links to group them as one download.",
+  },
+  {
+    text: "M  Add a multi-part download: enter part count, then each link.",
+  },
+  {
+    text: "Space  Pause or resume the selected transfer, including failures.",
+  },
+  {
+    text: "Hosts: Gofile, 1fichier, MediaFire, Pixeldrain, SourceForge, MEGA.",
+  },
+  { text: "Also Dropbox file shares and public MEGA folders." },
+  { heading: "EXTRACTION" },
+  {
+    text: "Archives extract when complete; split parts wait for their volumes.",
+  },
+  {
+    text: "Auto-extract is on by default; errors never fail the download.",
+  },
+  {
+    text: "Progress bars show extraction; Actions can extract them again.",
+  },
+  {
+    text: "A  Actions: details, folder, Extract, archives and more.",
+  },
+  { heading: "NAVIGATION & SAFETY" },
+  {
+    text: "Arrows  Scroll lists and menus. Escape always returns to downloads.",
+  },
+  {
+    text: "D  Delete history, cancel, or remove files while keeping extracted.",
+  },
+  {
+    text: "S  Edit settings; restart the daemon for engine or queue changes.",
+  },
+  {
+    text: "Q  Close panel. Downloads continue unless onClose is stopDownloads.",
+  },
+  { heading: "ACCESSIBILITY & AUTOMATION" },
+  {
+    text: "Status uses text and symbols, never color alone. Focus uses >.",
+  },
+  {
+    text: "Screen readers: INK_SCREEN_READER=true, crux --plain or list --json.",
+  },
+  { text: "Run crux doctor to check aria2, yt-dlp, FFmpeg and 7-Zip." },
 ];
 /** Contextual action displayed as a selectable menu row. */
 interface Action {
@@ -178,21 +241,103 @@ export function App() {
     current && current.state !== "removed"
       ? extractions.find((item) => item.id === current.id)
       : undefined;
-  const visibleRows = Math.max(1, size.height - 13);
-  const menuRows = Math.max(1, size.height - 7);
-  const offset = Math.max(0, selectedIndex - visibleRows + 1);
+  const countState = (name: (typeof FILTERS)[number]): number =>
+    name === "all"
+      ? records.length
+      : records.filter((record) => record.state === name).length;
+  const activeCount = countState("active");
+  const queuedCount = countState("queued");
+  const completedCount = countState("completed");
+  const failedCount = countState("failed");
+  const totalSpeed = records.reduce(
+    (sum, record) => sum + record.bytesPerSecond,
+    0,
+  );
   const compact = size.width < 76;
+  const showMetrics = size.width >= 94;
+  const hideId = size.width < 52;
+  const tinyHeader = size.width < 68;
+  const showTagline = size.width >= 104;
+  const headerTitle = size.width < 52 ? "◆ CRUX" : "◆ CRUX / DOWNLOADS";
+  const showFullFilters = size.width >= 68;
+  const airyFilters = size.width >= 54;
+  const filterPadding = size.width < 42 ? 0 : 1;
+  const mainHintsLine1 =
+    size.width >= 96
+      ? MAIN_HINTS_1
+      : size.width >= 76
+        ? "↑↓ Select  Tab Filter  Enter Details  Space Pause  A Actions  D Delete"
+        : size.width >= 60
+          ? "↑↓ Select  Tab Filter  Enter Details  A Actions  D Delete"
+          : size.width >= 40
+            ? "↑↓ Move  Enter Open  A Actions  D Delete"
+            : "↑↓ Move  Enter  A Actions  D Delete";
+  const mainHintsLine2 =
+    size.width >= 56
+      ? MAIN_HINTS_2
+      : size.width >= 44
+        ? "N New  M Multi  S Set  ? Help  Q Quit"
+        : "N New  ? Help  Q Quit";
+  const footerSegments = [
+    {
+      key: "active",
+      color: COLORS.active,
+      label: `${STATE_GLYPHS.active} ${activeCount} active`,
+    },
+    {
+      key: "queued",
+      color: COLORS.queued,
+      label: `${STATE_GLYPHS.queued} ${queuedCount} queued`,
+    },
+    {
+      key: "completed",
+      color: SUCCESS,
+      label: `${STATE_GLYPHS.completed} ${completedCount} completed`,
+    },
+    {
+      key: "failed",
+      color: DANGER,
+      label: `${STATE_GLYPHS.failed} ${failedCount} failed`,
+    },
+  ].filter((segment) =>
+    size.width >= 64
+      ? true
+      : size.width >= 56
+        ? segment.key !== "completed"
+        : segment.key === "active" || segment.key === "queued",
+  );
+  const innerWidth = Math.max(24, size.width - 4);
+  const progressWidth = compact ? 14 : 22;
+  const statusWidth = compact ? 16 : 18;
+  const fixedColumns = compact
+    ? 2 + (hideId ? 0 : 4) + progressWidth + statusWidth
+    : showMetrics
+      ? 2 + 4 + progressWidth + 12 + 7 + statusWidth
+      : 2 + 4 + progressWidth + statusWidth;
+  const nameWidth = Math.max(1, innerWidth - fixedColumns);
+  const visibleRows = Math.max(1, size.height - 11);
+  const menuRows = Math.max(1, size.height - 8 - (message ? 1 : 0));
+  const offset = Math.max(0, selectedIndex - visibleRows + 1);
   const settingEntries = Object.entries(settings ?? {});
   const actionWindow = menuWindow(menuIndex, actions.length, menuRows);
+  const settingRows = Math.max(1, size.height - 8 - (message ? 1 : 0));
   const settingWindow = menuWindow(
     menuIndex,
     settingEntries.length,
-    menuRows - 1,
+    settingRows,
   );
-  const archiveRows = Math.max(1, size.height - 5);
+  const archiveRows = Math.max(1, size.height - 8 - (message ? 1 : 0));
   const archiveWindow = menuWindow(menuIndex, members.length, archiveRows);
-  const helpRows = Math.max(1, size.height - 4);
-  const helpWindow = menuWindow(menuIndex, HELP_LINES.length, helpRows);
+  const helpRows = Math.max(1, size.height - 8 - (message ? 1 : 0));
+  const helpWindow = menuWindow(menuIndex, HELP_ENTRIES.length, helpRows);
+  const detailExtra =
+    (currentExtraction ? 1 : 0) + (current?.error ? 1 : 0) + (message ? 1 : 0);
+  const detailFileRows = Math.max(1, size.height - 13 - detailExtra);
+  const detailWindow = menuWindow(
+    menuIndex,
+    current?.files.length ?? 0,
+    detailFileRows,
+  );
 
   useEffect(() => {
     let active = true;
@@ -350,7 +495,13 @@ export function App() {
   /** Expose advanced settings without requiring command syntax. */
   function showActions(record: DownloadRecord): void {
     setActions([
-      { label: "View details", run: async () => setView("details") },
+      {
+        label: "View details",
+        run: async () => {
+          setMenuIndex(0);
+          setView("details");
+        },
+      },
       {
         label: "Open destination folder",
         run: async () => {
@@ -519,11 +670,19 @@ export function App() {
       run(quit);
       return;
     }
+    if (view === "details" && current) {
+      if (key.upArrow) setMenuIndex(Math.max(0, menuIndex - 1));
+      if (key.downArrow)
+        setMenuIndex(
+          Math.min(Math.max(0, current.files.length - 1), menuIndex + 1),
+        );
+      return;
+    }
     if (view === "help") {
       if (key.upArrow) setMenuIndex(Math.max(0, menuIndex - 1));
       if (key.downArrow)
         setMenuIndex(
-          Math.min(Math.max(0, HELP_LINES.length - 1), menuIndex + 1),
+          Math.min(Math.max(0, HELP_ENTRIES.length - 1), menuIndex + 1),
         );
       return;
     }
@@ -618,7 +777,10 @@ export function App() {
       setFilter((filter + FILTERS.length - 1) % FILTERS.length);
       setSelected(0);
     }
-    if (key.return && current) setView("details");
+    if (key.return && current) {
+      setMenuIndex(0);
+      setView("details");
+    }
     if (input === " " && current)
       run(async () => {
         await request(
@@ -675,302 +837,639 @@ export function App() {
   return (
     <Box flexDirection="column" width={size.width}>
       <Box
-        justifyContent="space-between"
-        borderStyle="single"
-        borderColor="cyan"
+        borderStyle="round"
+        borderColor={ACCENT}
         paddingX={1}
+        justifyContent="space-between"
+        aria-label={`CRUX downloads. ${activeCount} active, ${queuedCount} queued, ${completedCount} completed, ${failedCount} failed. Total speed ${bytes(totalSpeed)} per second.`}
       >
-        <Text bold color="cyan">
-          CRUX / DOWNLOADS
+        <Text bold color={ACCENT}>
+          {headerTitle}
         </Text>
-        <Text dimColor>{compact ? "" : "One terminal. Every transfer."}</Text>
+        {showTagline && (
+          <Text color={MUTED}>One terminal. Every transfer.</Text>
+        )}
+        <Text>
+          <Text bold color={COLORS.active}>
+            {`${STATE_GLYPHS.active} ${activeCount} active`}
+          </Text>
+          {!tinyHeader && (
+            <>
+              <Text color={MUTED}>{"  "}</Text>
+              <Text bold color={COLORS.queued}>
+                {`${STATE_GLYPHS.queued} ${queuedCount} queued`}
+              </Text>
+            </>
+          )}
+          <Text color={MUTED}>{"  "}</Text>
+          <Text bold color={ACCENT}>
+            {`${bytes(totalSpeed)}/s`}
+          </Text>
+        </Text>
       </Box>
       {view === "main" && (
         <>
-          <Box flexWrap="wrap" gap={1}>
-            {FILTERS.map((name, index) => (
-              <Text
-                key={name}
-                bold={index === filter}
-                inverse={index === filter}
-              >{` ${name.toUpperCase()} ${name === "all" ? records.length : records.filter((record) => record.state === name).length} `}</Text>
-            ))}
+          <Box paddingX={filterPadding} gap={1} aria-role="tablist">
+            {FILTERS.map((name, index) => {
+              const selectedFilter = index === filter;
+              const label = showFullFilters
+                ? name.toUpperCase()
+                : FILTER_SHORT[name];
+              const base = airyFilters
+                ? ` ${label} ${countState(name)} `
+                : `${label} ${countState(name)}`;
+              return (
+                <Box
+                  key={name}
+                  aria-role="tab"
+                  aria-state={{ selected: selectedFilter }}
+                  aria-label={`${name} filter, ${countState(name)} downloads${selectedFilter ? ", selected" : ""}`}
+                >
+                  <Text
+                    bold={selectedFilter}
+                    inverse={selectedFilter}
+                    color={
+                      selectedFilter ? undefined : (COLORS[name] ?? undefined)
+                    }
+                  >
+                    {selectedFilter ? `▸${base}` : base}
+                  </Text>
+                </Box>
+              );
+            })}
           </Box>
-          <Box marginTop={1}>
-            <Text dimColor>
-              {compact
-                ? "  NAME / PROGRESS / STATUS"
-                : "  NAME                           PROGRESS               SPEED         STATUS"}
-            </Text>
-          </Box>
-          <Box flexDirection="column" minHeight={visibleRows}>
-            {!filtered.length && (
-              <Text dimColor>
-                No downloads in this view. Press N to add a link or M for
-                multi-part.
-              </Text>
-            )}
-            {filtered
-              .slice(offset, offset + visibleRows)
-              .map((record, index) => {
-                const activeExtraction =
-                  record.state === "removed"
-                    ? undefined
-                    : extractions.find((item) => item.id === record.id);
-                const extracting = activeExtraction?.state === "running";
-                const extractionFailed =
-                  activeExtraction?.state === "failed";
-                const extracted = activeExtraction?.state === "completed";
-                const shownPercent = extracting
-                  ? activeExtraction.percent
-                  : percent(record);
-                const rowColor = extracting
-                  ? "yellow"
-                  : extractionFailed
-                    ? "red"
-                    : extracted
-                      ? "green"
-                      : COLORS[record.state];
-                const statusLabel = extracting
-                  ? `EXTRACTING ${shownPercent}%`
-                  : extractionFailed
-                    ? "EXTRACT FAILED"
-                    : extracted
-                      ? "EXTRACTED"
-                      : record.state.toUpperCase();
-                return (
-                  <Box key={record.id}>
-                    <Text color="cyan">
-                      {offset + index === selectedIndex ? "> " : "  "}
-                    </Text>
-                    <Box width={compact ? Math.max(8, size.width - 25) : 31}>
-                      <Text
-                        wrap="truncate-end"
-                        bold={offset + index === selectedIndex}
-                      >
-                        {downloadName(record)}
-                      </Text>
-                    </Box>
-                    {!compact && (
-                      <Box width={24}>
-                        <Text color={rowColor}>
-                          {progressBar(shownPercent, 14)}{" "}
-                          {String(shownPercent).padStart(3)}%
+          <Box
+            flexDirection="column"
+            borderStyle="round"
+            borderColor={MUTED}
+            paddingX={1}
+            aria-role="list"
+          >
+            <Box aria-hidden>
+              <Box width={2}>
+                <Text color={MUTED}> </Text>
+              </Box>
+              {!hideId && (
+                <Box width={4}>
+                  <Text color={MUTED}> # </Text>
+                </Box>
+              )}
+              <Box width={nameWidth} paddingRight={1}>
+                <Text color={MUTED}>NAME</Text>
+              </Box>
+              <Box width={progressWidth}>
+                <Text color={MUTED}>PROGRESS</Text>
+              </Box>
+              {showMetrics && (
+                <>
+                  <Box width={12}>
+                    <Text color={MUTED}>SPEED</Text>
+                  </Box>
+                  <Box width={7}>
+                    <Text color={MUTED}>ETA</Text>
+                  </Box>
+                </>
+              )}
+              <Box width={statusWidth}>
+                <Text color={MUTED}>STATUS</Text>
+              </Box>
+            </Box>
+            <Box flexDirection="column" minHeight={visibleRows}>
+              {!filtered.length && (
+                <Box
+                  flexDirection="column"
+                  minHeight={visibleRows}
+                  justifyContent="center"
+                  alignItems="center"
+                  aria-label="No downloads in this view. Press N to add a link or M to start a multi-part download."
+                >
+                  <Text bold color={ACCENT}>
+                    No downloads in this view.
+                  </Text>
+                  <Text color={MUTED}>
+                    Press N to add a link or M to start a multi-part download.
+                  </Text>
+                </Box>
+              )}
+              {filtered
+                .slice(offset, offset + visibleRows)
+                .map((record, index) => {
+                  const activeExtraction =
+                    record.state === "removed"
+                      ? undefined
+                      : extractions.find((item) => item.id === record.id);
+                  const extracting = activeExtraction?.state === "running";
+                  const extractionFailed = activeExtraction?.state === "failed";
+                  const extracted = activeExtraction?.state === "completed";
+                  const shownPercent = extracting
+                    ? activeExtraction.percent
+                    : percent(record);
+                  const rowColor = extracting
+                    ? WARNING
+                    : extractionFailed
+                      ? DANGER
+                      : extracted
+                        ? SUCCESS
+                        : COLORS[record.state];
+                  const statusLabel = extracting
+                    ? `EXTRACTING ${shownPercent}%`
+                    : extractionFailed
+                      ? "EXTRACT FAILED"
+                      : extracted
+                        ? "EXTRACTED"
+                        : record.state.toUpperCase();
+                  const statusGlyph = extracting
+                    ? STATE_GLYPHS.paused
+                    : extractionFailed
+                      ? STATE_GLYPHS.failed
+                      : extracted
+                        ? STATE_GLYPHS.completed
+                        : (STATE_GLYPHS[record.state] ?? "·");
+                  const rowSelected = offset + index === selectedIndex;
+                  const statusAria = extracting
+                    ? `Extracting, ${shownPercent} percent complete`
+                    : extractionFailed
+                      ? `Extraction failed${activeExtraction?.error ? `: ${text(activeExtraction.error)}` : ""}`
+                      : extracted
+                        ? "Extracted"
+                        : `Status ${record.state}`;
+                  return (
+                    <Box
+                      key={record.id}
+                      aria-role="listitem"
+                      aria-label={`Download ${record.id}: ${downloadName(record)}. ${statusAria}. ${percent(record)} percent downloaded. Speed ${bytes(record.bytesPerSecond)} per second. ETA ${eta(record)}.`}
+                    >
+                      <Box width={2}>
+                        <Text
+                          color={rowSelected ? ACCENT : MUTED}
+                          bold={rowSelected}
+                        >
+                          {rowSelected ? "> " : "  "}
                         </Text>
                       </Box>
-                    )}
-                    {!compact && (
-                      <Box width={14}>
-                        <Text>{bytes(record.bytesPerSecond)}/s</Text>
+                      {!hideId && (
+                        <Box width={4}>
+                          <Text color={MUTED} wrap="truncate-end">
+                            {`#${record.id}`}
+                          </Text>
+                        </Box>
+                      )}
+                      <Box width={nameWidth} paddingRight={1}>
+                        <Text
+                          wrap="truncate-end"
+                          bold={rowSelected}
+                          color={rowSelected ? ACCENT : undefined}
+                        >
+                          {downloadName(record)}
+                        </Text>
                       </Box>
-                    )}
-                    <Text color={rowColor}>
-                      {compact && !extracting ? `${percent(record)}% ` : ""}
-                      {statusLabel}
+                      <Box width={progressWidth}>
+                        <Text color={rowColor} wrap="truncate-end">
+                          {compact
+                            ? `${progressBar(shownPercent, 6)} ${String(shownPercent).padStart(3)}%`
+                            : `${progressBar(shownPercent, 14)} ${String(shownPercent).padStart(3)}%`}
+                        </Text>
+                      </Box>
+                      {showMetrics && (
+                        <>
+                          <Box width={12}>
+                            <Text
+                              color={record.state === "active" ? ACCENT : MUTED}
+                              wrap="truncate-end"
+                            >
+                              {bytes(record.bytesPerSecond)}/s
+                            </Text>
+                          </Box>
+                          <Box width={7}>
+                            <Text color={MUTED} wrap="truncate-end">
+                              {eta(record)}
+                            </Text>
+                          </Box>
+                        </>
+                      )}
+                      <Box width={statusWidth}>
+                        <Text
+                          color={rowColor}
+                          bold={extracting || extractionFailed}
+                          wrap="truncate-end"
+                        >
+                          {`${statusGlyph} ${statusLabel}`}
+                        </Text>
+                      </Box>
+                    </Box>
+                  );
+                })}
+            </Box>
+          </Box>
+          <Box
+            borderTop
+            borderBottom={false}
+            borderLeft={false}
+            borderRight={false}
+            borderStyle="single"
+            borderColor={MUTED}
+            flexDirection="column"
+            paddingX={1}
+          >
+            {message ? (
+              size.width >= 64 ? (
+                <Box justifyContent="space-between">
+                  <Text color={WARNING} wrap="truncate-end">
+                    {`! ${text(message)}`}
+                  </Text>
+                  <Text bold color={ACCENT}>
+                    {busy ? "Working..." : `${records.length} total`}
+                  </Text>
+                </Box>
+              ) : (
+                <Text color={WARNING} wrap="truncate-end">
+                  {`! ${text(message)}`}
+                </Text>
+              )
+            ) : (
+              <Box justifyContent="space-between">
+                <Text wrap="truncate-end">
+                  {footerSegments.map((segment, index) => (
+                    <Text key={segment.key} bold color={segment.color}>
+                      {index > 0 ? "  " : ""}
+                      {segment.label}
+                    </Text>
+                  ))}
+                </Text>
+                <Text bold color={ACCENT}>
+                  {busy ? "Working..." : `${bytes(totalSpeed)}/s`}
+                </Text>
+              </Box>
+            )}
+            <Text color={MUTED} wrap="truncate-end">
+              {mainHintsLine1}
+            </Text>
+            <Text color={MUTED} wrap="truncate-end">
+              {mainHintsLine2}
+            </Text>
+          </Box>
+        </>
+      )}
+      {view === "details" && current && (
+        <Box
+          flexDirection="column"
+          borderStyle="round"
+          borderColor={ACCENT}
+          paddingX={1}
+        >
+          <Text bold color={ACCENT} wrap="truncate-end">
+            {`#${current.id}  ${downloadName(current)}`}
+          </Text>
+          <Box
+            aria-label={`Status ${current.state}, ${percent(current)} percent complete`}
+          >
+            <Text bold color={COLORS[current.state]}>
+              {`${STATE_GLYPHS[current.state] ?? "·"} ${current.state.toUpperCase()}`}
+            </Text>
+            <Text>{"  "}</Text>
+            <Text aria-hidden color={COLORS[current.state]}>
+              {progressBar(percent(current))}
+            </Text>
+            <Text> </Text>
+            <Text bold color={COLORS[current.state]}>
+              {`${percent(current)}%`}
+            </Text>
+          </Box>
+          {currentExtraction?.state === "running" && (
+            <Box
+              aria-label={`Extracting ${currentExtraction.percent} percent. ${text(currentExtraction.archive)}`}
+            >
+              <Text color={WARNING} wrap="truncate-end">
+                {`◐ Extracting ${progressBar(currentExtraction.percent)} ${currentExtraction.percent}%  ${text(currentExtraction.archive)}`}
+              </Text>
+            </Box>
+          )}
+          {currentExtraction?.state === "completed" && (
+            <Box aria-label={`Extracted ${currentExtraction.percent} percent`}>
+              <Text color={SUCCESS}>
+                {`✓ Extracted ${progressBar(currentExtraction.percent)} ${currentExtraction.percent}%`}
+              </Text>
+            </Box>
+          )}
+          {currentExtraction?.state === "failed" && (
+            <Text color={DANGER} wrap="truncate-end">
+              {`✕ Extraction failed: ${text(currentExtraction.error ?? "unknown error")}`}
+            </Text>
+          )}
+          <Text wrap="truncate-end">
+            <Text
+              color={MUTED}
+            >{`Size ${bytes(current.totalBytes)}  ·  Done ${bytes(current.completedBytes)}  ·  Speed ${bytes(current.bytesPerSecond)}/s  ·  ETA ${eta(current)}`}</Text>
+          </Text>
+          <Text wrap="truncate-end">
+            <Text color={MUTED}>Folder </Text>
+            {text(current.dir)}
+          </Text>
+          <Text wrap="truncate-end">
+            <Text color={MUTED}>Source </Text>
+            {text(current.target)}
+          </Text>
+          <Text wrap="truncate-end">
+            <Text color={MUTED}>
+              {`Peers   ${current.connections} connections  ·  ${current.seeders} seeders  ·  priority ${current.priority}`}
+            </Text>
+          </Text>
+          {current.error && (
+            <Text color={DANGER} wrap="truncate-end">
+              {`Error  ${text(current.error)}`}
+            </Text>
+          )}
+          <Text bold color={ACCENT}>
+            {`Files (${current.files.length})`}
+          </Text>
+          {!current.files.length && (
+            <Text color={MUTED}>No file details reported yet.</Text>
+          )}
+          {current.files
+            .slice(detailWindow.start, detailWindow.end)
+            .map((file) => (
+              <Text
+                key={file.index}
+                wrap="truncate-end"
+                color={file.selected ? undefined : MUTED}
+              >
+                {`${file.selected ? "[x]" : "[ ]"} ${file.index}.  (${bytes(file.completedBytes)} / ${bytes(file.totalBytes)})  ${text(file.path)}`}
+              </Text>
+            ))}
+          {message && (
+            <Text color={WARNING} wrap="truncate-end">
+              {`! ${text(message)}`}
+            </Text>
+          )}
+          <Text color={MUTED} wrap="truncate-end">
+            {`${
+              current.files.length > detailFileRows
+                ? `Files ${detailWindow.start + 1}-${detailWindow.end} of ${current.files.length}  ·  `
+                : ""
+            }↑↓ Scroll files   Escape Back`}
+          </Text>
+        </Box>
+      )}
+      {(view === "actions" || view === "delete") && (
+        <Box
+          flexDirection="column"
+          borderStyle="round"
+          borderColor={view === "delete" ? DANGER : ACCENT}
+          paddingX={1}
+        >
+          <Text bold color={view === "delete" ? DANGER : ACCENT}>
+            {view === "delete" ? "DELETE OPTIONS" : "DOWNLOAD ACTIONS"}
+          </Text>
+          {current && (
+            <Text color={MUTED} wrap="truncate-end">
+              {`#${current.id}  ${downloadName(current)}`}
+            </Text>
+          )}
+          {message && (
+            <Text color={WARNING} wrap="truncate-end">
+              {`! ${text(message)}`}
+            </Text>
+          )}
+          <Box flexDirection="column" minHeight={menuRows} aria-role="menu">
+            {actions
+              .slice(actionWindow.start, actionWindow.end)
+              .map((action, offsetIndex) => {
+                const index = actionWindow.start + offsetIndex;
+                const selectedAction = index === menuIndex;
+                return (
+                  <Box
+                    key={action.label}
+                    aria-role="menuitem"
+                    aria-state={{ selected: selectedAction }}
+                    aria-label={action.label}
+                  >
+                    <Text
+                      color={selectedAction ? ACCENT : MUTED}
+                      bold={selectedAction}
+                    >
+                      {selectedAction ? "> " : "  "}
+                    </Text>
+                    <Text
+                      bold={selectedAction}
+                      color={selectedAction ? ACCENT : undefined}
+                      wrap="truncate-end"
+                    >
+                      {action.label}
                     </Text>
                   </Box>
                 );
               })}
           </Box>
-          <Box
-            borderTop
-            borderStyle="single"
-            borderColor="gray"
-            justifyContent="space-between"
-          >
-            <Text>
-              {records.filter((record) => record.state === "active").length}{" "}
-              active /{" "}
-              {records.filter((record) => record.state === "queued").length}{" "}
-              queued
-            </Text>
-            <Text color="cyan">
-              {bytes(
-                records.reduce((sum, record) => sum + record.bytesPerSecond, 0),
-              )}
-              /s
-            </Text>
-          </Box>
-          <Text dimColor>
-            Arrows Select / Tab Filter / Space Pause or Resume / Enter Details
-          </Text>
-          <Text dimColor>
-            N New / M Multi-part / A Actions / D Delete / S Settings / ? Help /
-            Q Quit
-          </Text>
-        </>
-      )}
-      {view === "details" && current && (
-        <Box flexDirection="column" paddingX={1}>
-          <Text bold wrap="truncate-end">
-            {downloadName(current)}
-          </Text>
-          <Text color={COLORS[current.state]}>
-            {current.state.toUpperCase()} {progressBar(percent(current))}{" "}
-            {percent(current)}%
-          </Text>
-          {currentExtraction?.state === "running" && (
-            <Text color="yellow" wrap="truncate-end">
-              Extracting {progressBar(currentExtraction.percent)}{" "}
-              {currentExtraction.percent}% {text(currentExtraction.archive)}
-            </Text>
-          )}
-          {currentExtraction?.state === "completed" && (
-            <Text color="green">
-              Extracted {progressBar(currentExtraction.percent)}{" "}
-              {currentExtraction.percent}%
-            </Text>
-          )}
-          {currentExtraction?.state === "failed" && (
-            <Text color="red" wrap="truncate-end">
-              Extraction failed:{" "}
-              {text(currentExtraction.error ?? "unknown error")}
-            </Text>
-          )}
-          <Text>
-            {bytes(current.completedBytes)} / {bytes(current.totalBytes)} /{" "}
-            {bytes(current.bytesPerSecond)}/s / ETA {eta(current)}
-          </Text>
-          <Text wrap="truncate-end">Folder: {text(current.dir)}</Text>
-          <Text wrap="truncate-end">Link: {text(current.target)}</Text>
-          <Text>
-            Connections: {current.connections} / Seeders: {current.seeders} /
-            Priority: {current.priority}
-          </Text>
-          {current.error && (
-            <Text color="red">Error: {text(current.error)}</Text>
-          )}
-          {current.files.slice(0, Math.max(1, size.height - 13)).map((file) => (
-            <Text key={file.index} wrap="truncate-end">
-              {file.selected ? "[x]" : "[ ]"} {file.index}. {text(file.path)} (
-              {bytes(file.completedBytes)} / {bytes(file.totalBytes)})
-            </Text>
-          ))}
-          {current.files.length > Math.max(1, size.height - 13) && (
-            <Text dimColor>More files: crux details {current.id} --json</Text>
-          )}
-          <Text dimColor>Escape Back</Text>
-        </Box>
-      )}
-      {(view === "actions" || view === "delete") && (
-        <Box flexDirection="column" paddingX={1}>
-          <Text bold>
-            {view === "delete" ? "DELETE OPTIONS" : "DOWNLOAD ACTIONS"}
-          </Text>
-          {actions
-            .slice(actionWindow.start, actionWindow.end)
-            .map((action, offsetIndex) => {
-              const index = actionWindow.start + offsetIndex;
-              return (
-                <Text key={action.label} inverse={index === menuIndex}>
-                  {index === menuIndex ? "> " : "  "}
-                  {action.label}
-                </Text>
-              );
-            })}
-          <Text dimColor>
-            {actions.length > menuRows
-              ? `${menuIndex + 1}/${actions.length} / `
-              : ""}
-            Arrows Scroll or Select / Enter Choose / Escape Back
+          <Text color={MUTED} wrap="truncate-end">
+            {`${
+              actions.length > menuRows
+                ? `${menuIndex + 1}/${actions.length}  ·  `
+                : ""
+            }Arrows Scroll or Select   Enter Choose   Escape Back`}
           </Text>
         </Box>
       )}
       {view === "input" && prompt && (
-        <Box flexDirection="column" paddingX={1}>
-          <Text bold>{prompt.label}</Text>
-          <Text wrap="truncate-start">&gt; {text(prompt.value)}_</Text>
-          <Text dimColor>Enter Save / Escape Cancel</Text>
+        <Box
+          flexDirection="column"
+          borderStyle="round"
+          borderColor={ACCENT}
+          paddingX={1}
+        >
+          <Text bold color={ACCENT} wrap="wrap">
+            {prompt.label}
+          </Text>
+          <Box
+            borderStyle="single"
+            borderColor={MUTED}
+            paddingX={1}
+            aria-role="textbox"
+            aria-label={`${prompt.label}. ${prompt.value ? `Current value: ${prompt.value}` : "Empty"}`}
+          >
+            <Text wrap="truncate-start">{`> ${text(prompt.value)}_`}</Text>
+          </Box>
+          <Text color={MUTED}>Enter Save Escape Cancel</Text>
         </Box>
       )}
       {view === "archive" && (
-        <Box flexDirection="column" paddingX={1}>
-          <Text bold>ARCHIVE CONTENTS</Text>
-          <Text dimColor wrap="truncate-end">
-            File: {text(archiveFile)}
+        <Box
+          flexDirection="column"
+          borderStyle="round"
+          borderColor={ACCENT}
+          paddingX={1}
+        >
+          <Text bold color={ACCENT}>
+            ARCHIVE CONTENTS
           </Text>
-          {members
-            .slice(archiveWindow.start, archiveWindow.end)
-            .map((member, offsetIndex) => {
-              const index = archiveWindow.start + offsetIndex;
-              return (
-                <Text key={member.path} wrap="truncate-end">
-                  {index + 1}. {member.directory ? "[dir]" : bytes(member.size)}{" "}
-                  {text(member.path)}
-                </Text>
-              );
-            })}
-          <Text dimColor>
-            {members.length > archiveRows
-              ? `${menuIndex + 1}/${members.length} / `
-              : ""}
-            Arrows Scroll / X Extract / Escape Back
+          <Text color={MUTED} wrap="truncate-end">
+            {`File: ${text(archiveFile)}`}
+          </Text>
+          {message && (
+            <Text color={WARNING} wrap="truncate-end">
+              {`! ${text(message)}`}
+            </Text>
+          )}
+          <Box flexDirection="column" minHeight={archiveRows} aria-role="list">
+            {members
+              .slice(archiveWindow.start, archiveWindow.end)
+              .map((member, offsetIndex) => {
+                const index = archiveWindow.start + offsetIndex;
+                const selectedMember = index === menuIndex;
+                return (
+                  <Box
+                    key={member.path}
+                    aria-role="listitem"
+                    aria-label={`${selectedMember ? "Selected, " : ""}${index + 1}. ${member.directory ? "folder" : `${bytes(member.size)}`} ${text(member.path)}`}
+                  >
+                    <Text
+                      bold={selectedMember}
+                      color={selectedMember ? ACCENT : undefined}
+                      wrap="truncate-end"
+                    >
+                      {`${selectedMember ? "> " : "  "}${index + 1}. ${member.directory ? "[dir]" : bytes(member.size)} ${text(member.path)}`}
+                    </Text>
+                  </Box>
+                );
+              })}
+          </Box>
+          <Text color={MUTED} wrap="truncate-end">
+            {`${
+              members.length > archiveRows
+                ? `${menuIndex + 1}/${members.length}  ·  `
+                : ""
+            }Arrows Scroll   X Extract   Escape Back`}
           </Text>
         </Box>
       )}
       {view === "confirm" && (
-        <Box flexDirection="column" paddingX={1}>
-          <Text bold color="yellow">
-            {confirmation?.label}?
+        <Box
+          flexDirection="column"
+          borderStyle="round"
+          borderColor={WARNING}
+          paddingX={1}
+        >
+          <Text bold color={WARNING}>
+            CONFIRM ACTION
+          </Text>
+          <Text bold color={WARNING} wrap="wrap">
+            {`${confirmation?.label}?`}
+          </Text>
+          <Text color={MUTED} wrap="wrap">
+            This operation can remove files or history. Review the option above
+            before confirming.
           </Text>
           <Text>Y Confirm / N Cancel (default)</Text>
         </Box>
       )}
       {view === "settings" && (
-        <Box flexDirection="column" paddingX={1}>
-          <Text bold>SETTINGS</Text>
-          {settingEntries
-            .slice(settingWindow.start, settingWindow.end)
-            .map(([name, value], offsetIndex) => {
-              const index = settingWindow.start + offsetIndex;
-              const info = SETTING_INFO[name];
-              return (
-                <Text
-                  key={name}
-                  inverse={index === menuIndex}
-                  wrap="truncate-end"
-                >
-                  {index === menuIndex ? "> " : "  "}
-                  {info?.label ?? name}:{" "}
-                  {value === null ? "system default" : String(value)}
-                </Text>
-              );
-            })}
+        <Box
+          flexDirection="column"
+          borderStyle="round"
+          borderColor={ACCENT}
+          paddingX={1}
+        >
+          <Text bold color={ACCENT}>
+            SETTINGS
+          </Text>
+          <Box
+            flexDirection="column"
+            minHeight={settingRows}
+            aria-role="listbox"
+          >
+            {settingEntries
+              .slice(settingWindow.start, settingWindow.end)
+              .map(([name, value], offsetIndex) => {
+                const index = settingWindow.start + offsetIndex;
+                const info = SETTING_INFO[name];
+                const selectedSetting = index === menuIndex;
+                const valueText =
+                  value === null ? "system default" : String(value);
+                return (
+                  <Box
+                    key={name}
+                    aria-role="option"
+                    aria-state={{ selected: selectedSetting }}
+                    aria-label={`${info?.label ?? name}: ${valueText}`}
+                  >
+                    <Text
+                      color={selectedSetting ? ACCENT : MUTED}
+                      bold={selectedSetting}
+                    >
+                      {selectedSetting ? "> " : "  "}
+                    </Text>
+                    <Text
+                      bold={selectedSetting}
+                      color={selectedSetting ? ACCENT : undefined}
+                      wrap="truncate-end"
+                    >
+                      {`${info?.label ?? name}: ${valueText}`}
+                    </Text>
+                  </Box>
+                );
+              })}
+          </Box>
           {settingEntries[menuIndex] && (
-            <Text dimColor wrap="truncate-end">
+            <Text color={MUTED} wrap="truncate-end">
               {SETTING_INFO[settingEntries[menuIndex][0]]?.hint ??
                 `Setting key: ${settingEntries[menuIndex][0]}`}
             </Text>
           )}
-          <Text dimColor>
-            {settingEntries.length > menuRows - 1
-              ? `${menuIndex + 1}/${settingEntries.length} / `
-              : ""}
-            Arrows Scroll or Select / Enter Edit / Escape Back
+          {message && (
+            <Text color={WARNING} wrap="truncate-end">
+              {`! ${text(message)}`}
+            </Text>
+          )}
+          <Text color={MUTED} wrap="truncate-end">
+            {`${
+              settingEntries.length > settingRows
+                ? `${menuIndex + 1}/${settingEntries.length}  ·  `
+                : ""
+            }Arrows Scroll or Select   Enter Edit   Escape Back`}
           </Text>
         </Box>
       )}
       {view === "help" && (
-        <Box flexDirection="column" paddingX={1}>
-          <Text bold>HELP</Text>
-          {HELP_LINES.slice(helpWindow.start, helpWindow.end).map(
-            (line, index) => (
-              <Text key={line} wrap="wrap">
-                {helpWindow.start + index + 1}. {line}
-              </Text>
-            ),
+        <Box
+          flexDirection="column"
+          borderStyle="round"
+          borderColor={ACCENT}
+          paddingX={1}
+        >
+          <Text bold color={ACCENT}>
+            HELP
+          </Text>
+          <Text color={MUTED}>Keyboard reference and accessibility</Text>
+          <Box flexDirection="column" minHeight={helpRows}>
+            {HELP_ENTRIES.slice(helpWindow.start, helpWindow.end).map(
+              (entry, index) =>
+                "heading" in entry ? (
+                  <Text key={`heading-${entry.heading}`} bold color={ACCENT}>
+                    {entry.heading}
+                  </Text>
+                ) : (
+                  <Text key={`line-${helpWindow.start + index}`} wrap="wrap">
+                    {`  ${entry.text}`}
+                  </Text>
+                ),
+            )}
+          </Box>
+          {message && (
+            <Text color={WARNING} wrap="truncate-end">
+              {`! ${text(message)}`}
+            </Text>
           )}
-          <Text dimColor>
-            {HELP_LINES.length > helpRows
-              ? `${menuIndex + 1}/${HELP_LINES.length} / `
-              : ""}
-            Arrows Scroll / Escape Back
+          <Text color={MUTED} wrap="truncate-end">
+            {`${
+              HELP_ENTRIES.length > helpRows
+                ? `${menuIndex + 1}/${HELP_ENTRIES.length}  ·  `
+                : ""
+            }Arrows Scroll   Escape Back`}
           </Text>
         </Box>
       )}
-      {(busy || message) && (
-        <Text color={message ? "yellow" : "cyan"} wrap="truncate-end">
-          {text(message || "Working...")}
+      {view !== "main" && busy && (
+        <Text color={ACCENT} wrap="truncate-end">
+          Working...
         </Text>
       )}
     </Box>

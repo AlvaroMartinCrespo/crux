@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import { createElement } from "react";
 import { render } from "ink-testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -104,14 +105,131 @@ describe("terminal dashboard", () => {
     }) as typeof request);
     const app = render(createElement(App));
     apps.push(app);
-    await expect
-      .poll(() => app.lastFrame())
-      .toContain("EXTRACTING 42%");
+    await expect.poll(() => app.lastFrame()).toContain("EXTRACTING 42%");
     expect(app.lastFrame()).toContain("[######--------]");
     app.stdin.write("a");
     await expect
       .poll(() => app.lastFrame())
       .toContain("Extract / descomprimir archive(s)");
+  });
+  it("exposes semantic row labels for screen readers", async () => {
+    const record = {
+      id: 1,
+      target: "https://example.com/game.part1.rar",
+      dir: "/downloads",
+      state: "completed",
+      totalBytes: 100,
+      completedBytes: 100,
+      error: null,
+      pid: null,
+      bytesPerSecond: 0,
+      files: [
+        {
+          index: 1,
+          path: "/downloads/game.part1.rar",
+          totalBytes: 100,
+          completedBytes: 100,
+          selected: true,
+        },
+      ],
+      connections: 0,
+      seeders: 0,
+      priority: 0,
+    };
+    vi.mocked(request).mockImplementation((async (method: string) => {
+      if (method === "list") return [record];
+      if (method === "extractions")
+        return [
+          {
+            id: 1,
+            state: "running",
+            percent: 42,
+            archive: "/downloads/game.part1.rar",
+            output: "/downloads/game.part1.rar.extracted",
+          },
+        ];
+      return [];
+    }) as typeof request);
+    const previous = process.env.INK_SCREEN_READER;
+    process.env.INK_SCREEN_READER = "true";
+    let app: ReturnType<typeof render>;
+    try {
+      app = render(createElement(App));
+    } finally {
+      if (previous === undefined) delete process.env.INK_SCREEN_READER;
+      else process.env.INK_SCREEN_READER = previous;
+    }
+    apps.push(app);
+    await expect
+      .poll(() => app.lastFrame())
+      .toContain("Download 1: game.part1.rar");
+    const frame = app.lastFrame();
+    expect(frame).toContain("Extracting, 42 percent complete");
+    expect(frame).toContain("listitem:");
+    expect(frame).toContain("tablist:");
+    expect(frame).toContain("selected) all filter, 1 downloads, selected");
+    expect(frame).not.toContain("╭");
+  });
+  it("keeps narrow terminals readable without wrapping", async () => {
+    const record = {
+      id: 1,
+      target: "https://example.com/game.part1.rar",
+      dir: "/downloads",
+      state: "completed",
+      totalBytes: 100,
+      completedBytes: 100,
+      error: null,
+      pid: null,
+      bytesPerSecond: 0,
+      files: [
+        {
+          index: 1,
+          path: "/downloads/game.part1.rar",
+          totalBytes: 100,
+          completedBytes: 100,
+          selected: true,
+        },
+      ],
+      connections: 0,
+      seeders: 0,
+      priority: 0,
+    };
+    vi.mocked(request).mockImplementation((async (method: string) => {
+      if (method === "list") return [record];
+      if (method === "extractions") return [];
+      return [];
+    }) as typeof request);
+    const columns = Object.getOwnPropertyDescriptor(process.stdout, "columns");
+    const rows = Object.getOwnPropertyDescriptor(process.stdout, "rows");
+    Object.defineProperty(process.stdout, "columns", {
+      value: 44,
+      configurable: true,
+    });
+    Object.defineProperty(process.stdout, "rows", {
+      value: 16,
+      configurable: true,
+    });
+    let app: ReturnType<typeof render>;
+    try {
+      app = render(createElement(App));
+    } finally {
+      if (columns) Object.defineProperty(process.stdout, "columns", columns);
+      else Reflect.deleteProperty(process.stdout, "columns");
+      if (rows) Object.defineProperty(process.stdout, "rows", rows);
+      else Reflect.deleteProperty(process.stdout, "rows");
+    }
+    apps.push(app);
+    await expect.poll(() => app.lastFrame()).toContain("DONE 1");
+    const frame = stripVTControlCharacters(app.lastFrame() ?? "");
+    expect(frame).toContain("game.");
+    expect(frame).toContain("◆ CRUX");
+    expect(frame).not.toContain("CRUX / DOWNLOADS");
+    expect(frame).toContain("DONE 1");
+    expect(frame).not.toContain("ACTIVE 0");
+    expect(frame).not.toContain("QUEUED 0");
+    for (const line of frame.split("\n")) {
+      expect([...line].length).toBeLessThanOrEqual(44);
+    }
   });
   it("offers deleting downloaded files while keeping extracted files", async () => {
     const record = {

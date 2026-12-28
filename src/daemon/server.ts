@@ -204,7 +204,8 @@ export async function startServer(
         job = { id: record.id, tasks: new Map() };
         extractionJobs.set(record.id, job);
       }
-      for (const item of items) startExtractionTask(record.id, job, item, trigger);
+      for (const item of items)
+        startExtractionTask(record.id, job, item, trigger);
     };
     /** Snapshot active extraction percentages for terminal dashboards. */
     const listExtractions = (): ExtractionSnapshot[] => {
@@ -282,9 +283,7 @@ export async function startServer(
         logExtractionFailure(record.id, error, "auto");
       }
     };
-    manager.events.on("progress", (record) =>
-      scheduleAutoExtraction(record),
-    );
+    manager.events.on("progress", (record) => scheduleAutoExtraction(record));
     manager.events.on("state", (record) => {
       if (record.state === "removed") {
         extractionJobs.delete(record.id);
@@ -394,6 +393,7 @@ export async function startServer(
                 } catch (error) {
                   throw new Error(
                     `Cannot open ${item.root}: ${error instanceof Error ? error.message : String(error)}`,
+                    { cause: error },
                   );
                 }
               }
