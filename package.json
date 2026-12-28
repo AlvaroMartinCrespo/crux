@@ -16,7 +16,7 @@
     "scripts/check-dependencies.mjs"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node -e \"require('node:fs').chmodSync('dist/cli/index.js', 0o755)\"",
     "prepack": "npm run build",
     "postinstall": "node scripts/check-dependencies.mjs",
     "dev": "tsx src/cli/index.ts",

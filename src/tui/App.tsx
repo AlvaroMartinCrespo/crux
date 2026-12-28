@@ -69,8 +69,9 @@ const WARNING = "yellow";
 const DANGER = "red";
 const SUCCESS = "green";
 const MAIN_HINTS_1 =
-  "↑↓ Select   Tab/←→ Filter   Enter Details   Space Pause/Resume   A Actions   D Delete";
-const MAIN_HINTS_2 = "N New   M Multi-part   S Settings   ? Help   Q Quit";
+  "↑↓ Select  Tab/←→ Filter  Enter Details  Space Pause/Resume  A Actions  D Delete";
+const MAIN_HINTS_2 =
+  "N New  M Multi-part  S Settings  W Delete all  ? Help  Q Quit";
 
 /** One labeled text input operation. */
 interface Prompt {
@@ -120,7 +121,10 @@ const HELP_ENTRIES: HelpEntry[] = [
     text: "Arrows  Scroll lists and menus. Escape always returns to downloads.",
   },
   {
-    text: "D  Delete history, cancel, or remove files while keeping extracted.",
+    text: "W  Delete everything: stop download, remove file from folder and list.",
+  },
+  {
+    text: "D  Delete menu: delete everything or remove from list only.",
   },
   {
     text: "S  Edit settings; restart the daemon for engine or queue changes.",
@@ -141,6 +145,8 @@ const HELP_ENTRIES: HelpEntry[] = [
 interface Action {
   /** Visible action name. */
   label: string;
+  /** Optional detailed prompt shown in the confirmation dialog. */
+  confirmText?: string;
   /** Operation to run when selected. */
   run: () => Promise<unknown>;
 }
@@ -209,6 +215,35 @@ function archiveRootFor(record: DownloadRecord): string | undefined {
   return archiveRoots(paths)[0] ?? paths[0];
 }
 
+/** Stop active work before removing or deleting a download entry. */
+async function stopForRemoval(record: DownloadRecord): Promise<void> {
+  if (["active", "queued", "paused"].includes(record.state))
+    await request("cancel", { id: record.id });
+}
+
+/** Stop the download, delete its tracked files and remove it from the list. */
+async function deleteEverything(record: DownloadRecord): Promise<void> {
+  if (record.files.length)
+    await request("delete-files", { id: record.id, confirmed: true });
+  else await stopForRemoval(record);
+  await request("forget", { id: record.id, confirmed: true });
+}
+
+/** Stop the download and remove only its entry, keeping files in the folder. */
+async function removeFromListOnly(record: DownloadRecord): Promise<void> {
+  await stopForRemoval(record);
+  await request("forget", { id: record.id, confirmed: true });
+}
+
+/** Confirmation-backed action used by both W and the D delete menu. */
+function deleteEverythingAction(record: DownloadRecord): Action {
+  return {
+    label: "Delete everything (file and list)",
+    confirmText: `Delete "${downloadName(record)}" from folder and list`,
+    run: () => deleteEverything(record),
+  };
+}
+
 /** Accessible keyboard-driven terminal dashboard shared by all download engines. */
 export function App() {
   const { exit } = useApp();
@@ -273,11 +308,13 @@ export function App() {
             ? "↑↓ Move  Enter Open  A Actions  D Delete"
             : "↑↓ Move  Enter  A Actions  D Delete";
   const mainHintsLine2 =
-    size.width >= 56
+    size.width >= 74
       ? MAIN_HINTS_2
-      : size.width >= 44
-        ? "N New  M Multi  S Set  ? Help  Q Quit"
-        : "N New  ? Help  Q Quit";
+      : size.width >= 56
+        ? "N New  M Multi  S Set  W Del  ? Help  Q Quit"
+        : size.width >= 44
+          ? "N New  M Multi  W Del  ? Help  Q Quit"
+          : "N New  W Del  ? Help  Q Quit";
   const footerSegments = [
     {
       key: "active",
@@ -803,30 +840,15 @@ export function App() {
       setMenuIndex(0);
       setView("help");
     }
+    if (input.toLowerCase() === "w" && current)
+      confirm(deleteEverythingAction(current));
     if (input.toLowerCase() === "d" && current) {
       setActions([
+        deleteEverythingAction(current),
         {
-          label:
-            "Remove history only (keeps files; cancel active downloads first)",
-          run: () => request("forget", { id: current.id, confirmed: true }),
-        },
-        {
-          label: "Cancel download and keep partial files",
-          run: () => request("cancel", { id: current.id }),
-        },
-        {
-          label: "Cancel and delete tracked partial files",
-          run: () =>
-            request("delete-files", { id: current.id, confirmed: true }),
-        },
-        {
-          label: "Delete downloaded files only (keep extracted files)",
-          run: async () => {
-            if (current.state !== "completed")
-              throw new Error("Choose a completed download.");
-            await request("delete-files", { id: current.id, confirmed: true });
-            await request("forget", { id: current.id, confirmed: true });
-          },
+          label: "Remove from list only (keep file)",
+          confirmText: `Remove "${downloadName(current)}" from the list and keep its files`,
+          run: () => removeFromListOnly(current),
         },
       ]);
       setMenuIndex(0);
@@ -1352,7 +1374,7 @@ export function App() {
             CONFIRM ACTION
           </Text>
           <Text bold color={WARNING} wrap="wrap">
-            {`${confirmation?.label}?`}
+            {`${confirmation?.confirmText ?? confirmation?.label}?`}
           </Text>
           <Text color={MUTED} wrap="wrap">
             This operation can remove files or history. Review the option above

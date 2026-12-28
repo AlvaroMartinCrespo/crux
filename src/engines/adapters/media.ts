@@ -31,10 +31,15 @@ export function parseMediaProgress(
       string,
       unknown
     >;
-    const number = (value: unknown): number =>
-      typeof value === "number" && Number.isFinite(value)
-        ? Math.max(0, value)
-        : 0;
+    const number = (value: unknown): number => {
+      const parsed =
+        typeof value === "number"
+          ? value
+          : typeof value === "string" && value.trim() !== ""
+            ? Number(value)
+            : Number.NaN;
+      return Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
+    };
     return {
       completedBytes: number(data.downloaded),
       totalBytes: number(data.total) || number(data.estimate),
@@ -152,7 +157,7 @@ export class MediaEngine implements DownloadEngine {
         "--continue",
         "--no-color",
         "--progress-template",
-        'download:CRUX_PROGRESS:{"downloaded":%(progress.downloaded_bytes)j,"total":%(progress.total_bytes)j,"estimate":%(progress.total_bytes_estimate)j,"speed":%(progress.speed)j,"filename":%(progress.filename)j}',
+        'download:CRUX_PROGRESS:{"downloaded":"%(progress.downloaded_bytes)s","total":"%(progress.total_bytes)s","estimate":"%(progress.total_bytes_estimate)s","speed":"%(progress.speed)s","filename":%(progress.filename)j}',
         "--print",
         "after_move:CRUX_FILE:%(filepath)j",
         "-P",

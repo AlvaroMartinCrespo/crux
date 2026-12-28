@@ -43,8 +43,8 @@ A fast, accessible terminal download manager for direct files, torrents, public 
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────
  ● 1 active  ○ 0 queued  ✓ 1 completed  ✕ 0 failed                                        12.0 MiB/s
- ↑↓ Select   Tab/←→ Filter   Enter Details   Space Pause/Resume   A Actions   D Delete
- N New   M Multi-part   S Settings   ? Help   Q Quit
+ ↑↓ Select  Tab/←→ Filter  Enter Details  Space Pause/Resume  A Actions  D Delete
+ N New  M Multi-part  S Settings  W Delete all  ? Help  Q Quit
 ```
 
 The dashboard uses the full terminal with a clean alternate screen, adapts to narrow widths and keeps every status readable without relying on color alone.
@@ -52,6 +52,64 @@ The dashboard uses the full terminal with a clean alternate screen, adapts to na
 ## Quick Start
 
 Use a supported Node.js release: **22.22.2+ within Node 22, 24.15.0+ within Node 24, or Node 26+**. Node 24 LTS is recommended.
+
+### Automatic installation
+
+The installer works on **macOS, Linux and Windows**. It downloads or updates CRUX, installs its dependencies, builds it, adds the `crux` command to your user PATH and checks that the command runs. It does **not** need `sudo` or administrator rights.
+
+**macOS / Linux**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/AlvaroMartinCrespo/crux/main/install.sh | sh
+```
+
+Or run the installer from a cloned repository:
+
+```sh
+git clone https://github.com/AlvaroMartinCrespo/crux.git
+cd crux
+chmod +x install.sh
+./install.sh
+```
+
+**Windows (PowerShell)**
+
+```powershell
+irm https://raw.githubusercontent.com/AlvaroMartinCrespo/crux/main/install.ps1 | iex
+```
+
+Or from a cloned repository:
+
+```powershell
+git clone https://github.com/AlvaroMartinCrespo/crux.git
+cd crux
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+You can also double-click `install.cmd` inside the cloned folder.
+
+What the installer does:
+
+1. Verifies Node.js and npm (and warns if your Node.js version is outside the recommended range).
+2. On a new machine, downloads CRUX into `~/.local/share/crux` on macOS/Linux or `%LOCALAPPDATA%\Crux\source` on Windows. Running the installer again updates that copy.
+3. Runs `npm ci` and `npm run build` (the build also marks the CLI as executable).
+4. Installs the `crux` command inside a user folder, without global permissions: `~/.local/bin/crux` on macOS/Linux or `%LOCALAPPDATA%\Crux\crux.cmd` on Windows.
+5. Adds that folder to `PATH` in your shell profile (`~/.zshrc`, `~/.bashrc`, `~/.profile` or fish config) or to your Windows user `PATH`.
+6. Runs `crux --version` to confirm the installation.
+
+Close and reopen the terminal, then run:
+
+```sh
+crux doctor
+```
+
+`crux doctor` checks the optional download tools (`aria2`, `yt-dlp`, `ffmpeg`, `7-Zip`) and tells you how to install any that are missing. The CRUX installer itself only installs CRUX and never installs system packages or asks for administrator access.
+
+Optional installer flags: `--source <folder>` (build from a specific checkout), `--install-dir <folder>` (where the downloaded source lives), `--prefix <folder>` (user prefix for the executable) and `--no-path` (do not modify `PATH`). The equivalent environment variables are `CRUX_SOURCE_DIR`, `CRUX_INSTALL_DIR`, `CRUX_PREFIX` and `CRUX_NO_PATH=1`.
+
+### Manual installation
+
+If you prefer to install it yourself:
 
 ```sh
 git clone https://github.com/AlvaroMartinCrespo/crux.git
@@ -151,7 +209,8 @@ Run `crux` without a link to open the interactive dashboard. It provides state f
 | `N`               | Add a download and choose its folder                              |
 | `M`               | Add a multi-part download step by step                            |
 | `A`               | Open details, folder, copy, queue, archive and extraction actions |
-| `D`               | Delete options: history, cancel, or remove downloaded files       |
+| `D`               | Delete options: delete everything or remove from list only        |
+| `W`               | Delete everything: stop, remove file from folder and list entry   |
 | `S`               | Edit settings with friendly labels and hints                      |
 | `?`               | Open the scrollable keyboard and accessibility reference          |
 | `Escape`          | Return, cancel a dialog or abort interactive extraction           |
@@ -159,12 +218,12 @@ Run `crux` without a link to open the interactive dashboard. It provides state f
 
 ### Delete Options
 
-- **Remove history only** keeps files and removes an inactive entry.
-- **Cancel download and keep partial files** stops an active transfer without deleting its data.
-- **Cancel and delete tracked partial files** cancels and removes engine-reported paths.
-- **Delete downloaded files only (keep extracted files)** removes the downloaded archive or parts, keeps `.extracted` folders intact and clears the completed entry from the list.
+- **`W` — Delete everything:** asks for confirmation, stops the download if needed, deletes the tracked file from its folder and removes the entry from the list.
+- **`D` — Delete menu:**
+  - **Delete everything (file and list):** same as `W`, with confirmation.
+  - **Remove from list only (keep file):** stops the download if needed and removes the entry from the list without deleting the file from its folder.
 
-Deletion requires confirmation. File deletion only targets paths reported by the engine; it never recursively deletes the destination folder or follows symlinks.
+Deletion requires confirmation. File deletion only targets paths reported by the engine; it never recursively deletes the destination folder, keeps `.extracted` folders intact and never follows symlinks.
 
 ### Screen Readers and Accessibility
 

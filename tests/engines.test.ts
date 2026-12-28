@@ -35,6 +35,28 @@ describe("media adapter", () => {
     expect(parseMediaProgress("a normal diagnostic")).toBeUndefined();
   });
 
+  it("parses yt-dlp progress with NA placeholders and exposes the video filename", () => {
+    expect(
+      parseMediaProgress(
+        'CRUX_PROGRESS:{"downloaded":"3072","total":"629172","estimate":"NA","speed":"NA","filename":"/downloads/Me at the zoo [id].mp4"}',
+      ),
+    ).toEqual({
+      completedBytes: 3072,
+      totalBytes: 629172,
+      bytesPerSecond: 0,
+      files: [
+        {
+          index: 1,
+          path: "/downloads/Me at the zoo [id].mp4",
+          partialPath: "/downloads/Me at the zoo [id].mp4.part",
+          totalBytes: 629172,
+          completedBytes: 3072,
+          selected: true,
+        },
+      ],
+    });
+  });
+
   it("reports missing tools without crashing the daemon", async () => {
     const engine = new MediaEngine(
       join(tmpdir(), "crux-nonexistent-executable"),
@@ -233,22 +255,24 @@ describe("real HTTP engine", () => {
         );
         const originalFetch = globalThis.fetch;
         let failures = 0;
-        vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-          const url =
-            typeof input === "string"
-              ? input
-              : input instanceof URL
-                ? input.href
-                : input.url;
-          if (url.includes("/jsonrpc") && failures === 0) {
-            failures++;
-            throw new DOMException(
-              "The operation was aborted due to timeout",
-              "TimeoutError",
-            );
-          }
-          return originalFetch(input, init);
-        });
+        vi.spyOn(globalThis, "fetch").mockImplementation(
+          async (input, init) => {
+            const url =
+              typeof input === "string"
+                ? input
+                : input instanceof URL
+                  ? input.href
+                  : input.url;
+            if (url.includes("/jsonrpc") && failures === 0) {
+              failures++;
+              throw new DOMException(
+                "The operation was aborted due to timeout",
+                "TimeoutError",
+              );
+            }
+            return originalFetch(input, init);
+          },
+        );
         const first = await engine.status(id);
         expect(["active", "queued", "completed"]).toContain(first.state);
         expect(failures).toBe(1);

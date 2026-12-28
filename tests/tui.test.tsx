@@ -231,7 +231,7 @@ describe("terminal dashboard", () => {
       expect([...line].length).toBeLessThanOrEqual(44);
     }
   });
-  it("offers deleting downloaded files while keeping extracted files", async () => {
+  it("offers two delete options: everything or list only", async () => {
     const record = {
       id: 1,
       target: "https://example.com/game.part1.rar",
@@ -266,11 +266,10 @@ describe("terminal dashboard", () => {
     app.stdin.write("d");
     await expect
       .poll(() => app.lastFrame())
-      .toContain("Delete downloaded files only (keep extracted files)");
-    for (let index = 0; index < 3; index++) {
-      app.stdin.write("\u001b[B");
-      await new Promise((resolve) => setTimeout(resolve, 30));
-    }
+      .toContain("Delete everything (file and list)");
+    const frame = app.lastFrame() ?? "";
+    expect(frame).toContain("Remove from list only (keep file)");
+    expect(frame).not.toContain("Cancel download and keep partial files");
     app.stdin.write("\r");
     await expect.poll(() => app.lastFrame()).toContain("Y Confirm");
     app.stdin.write("y");
@@ -296,6 +295,133 @@ describe("terminal dashboard", () => {
             params?.confirmed === true,
         ),
     ).toBe(true);
+  });
+  it("deletes an active download and its file directly with W after confirmation", async () => {
+    const record = {
+      id: 1,
+      target: "https://example.com/game.part1.rar",
+      dir: "/downloads",
+      state: "active",
+      totalBytes: 100,
+      completedBytes: 50,
+      error: null,
+      pid: 123,
+      bytesPerSecond: 10,
+      files: [
+        {
+          index: 1,
+          path: "/downloads/game.part1.rar",
+          partialPath: "/downloads/game.part1.rar.part",
+          totalBytes: 100,
+          completedBytes: 50,
+          selected: true,
+        },
+      ],
+      connections: 1,
+      seeders: 0,
+      priority: 0,
+    };
+    vi.mocked(request).mockImplementation((async (method: string) => {
+      if (method === "list") return [record];
+      if (method === "extractions") return [];
+      return [];
+    }) as typeof request);
+    const app = render(createElement(App));
+    apps.push(app);
+    await expect.poll(() => app.lastFrame()).toContain("game.part1.rar");
+    app.stdin.write("w");
+    await expect
+      .poll(() => app.lastFrame())
+      .toContain('Delete "game.part1.rar" from folder and list?');
+    expect(
+      vi
+        .mocked(request)
+        .mock.calls.some(([method]) => method === "delete-files"),
+    ).toBe(false);
+    app.stdin.write("y");
+    await expect
+      .poll(() =>
+        vi
+          .mocked(request)
+          .mock.calls.some(
+            ([method, params]) =>
+              method === "forget" &&
+              params?.id === 1 &&
+              params?.confirmed === true,
+          ),
+      )
+      .toBe(true);
+    const methods = vi
+      .mocked(request)
+      .mock.calls.map(([method]) => method)
+      .filter((method) => method === "delete-files" || method === "forget");
+    expect(methods).toEqual(["delete-files", "forget"]);
+  });
+  it("removes an active download from the list only without deleting files", async () => {
+    const record = {
+      id: 1,
+      target: "https://example.com/game.part1.rar",
+      dir: "/downloads",
+      state: "active",
+      totalBytes: 100,
+      completedBytes: 50,
+      error: null,
+      pid: 123,
+      bytesPerSecond: 10,
+      files: [
+        {
+          index: 1,
+          path: "/downloads/game.part1.rar",
+          totalBytes: 100,
+          completedBytes: 50,
+          selected: true,
+        },
+      ],
+      connections: 1,
+      seeders: 0,
+      priority: 0,
+    };
+    vi.mocked(request).mockImplementation((async (method: string) => {
+      if (method === "list") return [record];
+      if (method === "extractions") return [];
+      return [];
+    }) as typeof request);
+    const app = render(createElement(App));
+    apps.push(app);
+    await expect.poll(() => app.lastFrame()).toContain("game.part1.rar");
+    app.stdin.write("d");
+    await expect
+      .poll(() => app.lastFrame())
+      .toContain("Remove from list only (keep file)");
+    app.stdin.write("\u001b[B");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    app.stdin.write("\r");
+    await expect
+      .poll(() => app.lastFrame())
+      .toContain('Remove "game.part1.rar" from the list and keep its files?');
+    app.stdin.write("y");
+    await expect
+      .poll(() =>
+        vi
+          .mocked(request)
+          .mock.calls.some(
+            ([method, params]) =>
+              method === "forget" &&
+              params?.id === 1 &&
+              params?.confirmed === true,
+          ),
+      )
+      .toBe(true);
+    const methods = vi
+      .mocked(request)
+      .mock.calls.map(([method]) => method)
+      .filter(
+        (method) =>
+          method === "cancel" ||
+          method === "forget" ||
+          method === "delete-files",
+      );
+    expect(methods).toEqual(["cancel", "forget"]);
   });
   it("provides scrollable help describing multi-part downloads and hosts", async () => {
     const app = render(createElement(App));
